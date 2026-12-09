@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using MigrationTrimmer.Designers;
 using MigrationTrimmer.Infrastructure;
 using MigrationTrimmer.Manifest;
 using MigrationTrimmer.Sql;
@@ -18,10 +18,10 @@ internal static class VerifyCommand
     {
         var migrationsProject = DotnetBuild.ResolveProjectFile(options.Project);
         var startupProject = DotnetBuild.ResolveProjectFile(options.StartupProject ?? options.Project);
-        var repository = await GitRepository.DiscoverAsync(Path.GetDirectoryName(migrationsProject)!, cancellationToken)
-            .ConfigureAwait(false);
+        var projectDirectory = Path.GetDirectoryName(migrationsProject)!;
+        var repository = await GitRepository.DiscoverAsync(projectDirectory, cancellationToken).ConfigureAwait(false);
 
-        var manifests = TrimManifest.FindAll(Path.GetDirectoryName(migrationsProject)!);
+        var manifests = TrimManifest.FindAll(projectDirectory);
         var entries = manifests.SelectMany(m => m.Files.Select(f => (Manifest: m, Key: f.Key, Entry: f.Value))).ToList();
         if (entries.Count == 0)
         {
@@ -39,22 +39,7 @@ internal static class VerifyCommand
             var (manifest, key, entry) = item;
             var realPath = manifest.AbsolutePathOf(key);
             var relative = repository.RelativePath(realPath);
-            byte[] blob;
-            try
-            {
-                blob = await repository.GetBlobAsync(entry.Commit, relative, token).ConfigureAwait(false);
-            }
-            catch (TrimmerException)
-            {
-                throw TrimmerException.Precondition(
-                    $"The full version of '{relative}' (commit {entry.Commit}) is not in this clone. " +
-                    "Fetch the full history (in CI: fetch-depth: 0).");
-            }
-
-            if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(blob)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw TrimmerException.Precondition($"'{relative}' at {entry.Commit} does not match the sha256 in {manifest.Path}.");
-            }
+            await FullVersion.ReadCheckedBlobAsync(repository, entry, relative, manifest.Path, token).ConfigureAwait(false);
 
             if (!await repository.IsAncestorAsync(entry.Commit, mainBranch, token).ConfigureAwait(false))
             {
@@ -94,7 +79,27 @@ internal static class VerifyCommand
         await workspace.BuildOrThrowAsync(restore: false, cancellationToken).ConfigureAwait(false);
         var full = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
 
-        return new VerifyReport(fullVersions.Length, full.Migrations.Count, full.Compare(trimmed));
+        var all = full.Compare(trimmed);
+        if (all.Count == 0)
+        {
+            return new VerifyReport(fullVersions.Length, full.Migrations.Count, all);
+        }
+
+        // Migrations whose Up/Down reads the environment may generate different SQL on every run;
+        // a difference there is left out when the model its script uses is not trimmed
+        // (RestorePlanner.WithoutEnvironmentNoise, the same rule as in trim).
+        var scan = MigrationSourceScanner.Scan(projectDirectory);
+        var designers = scan.DesignersOf(full.ContextType, full.Ids);
+        var trimmedPaths = fullVersions.Select(f => f.RealPath).ToHashSet(Paths.Comparer);
+        var trimmedIds = designers.Where(d => trimmedPaths.Contains(Path.GetFullPath(d.Path))).Select(d => d.MigrationId)
+            .ToHashSet(StringComparer.Ordinal);
+        var differences = RestorePlanner.WithoutEnvironmentNoise(all, full.Ids, scan.EnvironmentDependentIds(designers), trimmedIds);
+        if (all.Count > differences.Count)
+        {
+            log.WriteLine($"Left out {all.Count - differences.Count} script(s) of migrations that read the environment and whose models are not trimmed.");
+        }
+
+        return new VerifyReport(fullVersions.Length, full.Migrations.Count, differences);
     }
 
     private static void CopyIntoWorkspace(Workspace workspace, string realPath)

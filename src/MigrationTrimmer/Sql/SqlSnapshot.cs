@@ -80,10 +80,11 @@ internal sealed record MigrationTables(
     string? UsesError = null);
 
 /// <summary>
-/// How one operation uses one table: the columns it names (null: every column), whether it
-/// changes data, and whether it names the table only as a foreign-key principal.
+/// How one operation uses one table: the columns it names (null: every column) and whether it
+/// names the table only as a foreign-key principal. (The harness also reports whether the
+/// operation changes data; the trimmers do not need it, so it is not read.)
 /// </summary>
-internal sealed record TableUse(string Table, IReadOnlyList<string>? Columns, bool Data = false, bool Principal = false);
+internal sealed record TableUse(string Table, IReadOnlyList<string>? Columns, bool Principal = false);
 
 /// <summary>Up and down scripts of every migration of one DbContext, oldest first.</summary>
 internal sealed class SqlSnapshot(

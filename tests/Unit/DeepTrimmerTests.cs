@@ -314,7 +314,7 @@ public sealed class DeepTrimmerTests
 
         // UpdateData Product.Price where Id = 1: the operation carries its values; the model only
         // gives the columns it names.
-        var withData = Trim(new TableUse("Product", ["Id", "Price"], Data: true));
+        var withData = Trim(new TableUse("Product", ["Id", "Price"]));
         Assert.DoesNotContain("HasData", withData.Text, StringComparison.Ordinal);
         Assert.Contains("b.Property<decimal>(\"Price\")", withData.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("b.Property<string>(\"Name\")", withData.Text, StringComparison.Ordinal);
@@ -458,15 +458,13 @@ public sealed class DeepTrimmerTests
             new TableUse("Customer", ["Name"]),
             new TableUse("Customer", ["Id"], Principal: true),
             new TableUse("Order", ["CustomerId"]),
-            new TableUse("Order", null, Data: true),
+            new TableUse("Order", null),
             new TableUse("Product", ["Id"], Principal: true),
         ]);
 
         Assert.Equal(["Id", "Name"], needs.Tables["Customer"].Columns!.Order(StringComparer.Ordinal));
         Assert.False(needs.Tables["Customer"].PrincipalOnly);
-        Assert.False(needs.Tables["Customer"].Data);
         Assert.Null(needs.Tables["Order"].Columns);
-        Assert.True(needs.Tables["Order"].Data);
         Assert.True(needs.Tables["Product"].PrincipalOnly);
     }
 
@@ -481,13 +479,13 @@ public sealed class DeepTrimmerTests
             new Dictionary<string, MigrationTables>(StringComparer.Ordinal)
             {
                 ["1_A"] = new(["Customer"], ["Customer"], [new TableUse("Customer", ["Name"])], [new TableUse("Customer", [])]),
-                ["2_B"] = new(["Order"], ["Product"], [new TableUse("Order", null)], [new TableUse("Product", ["Price"], Data: true)]),
+                ["2_B"] = new(["Order"], ["Product"], [new TableUse("Order", null)], [new TableUse("Product", ["Price"])]),
                 ["3_C"] = new(["Tag"], ["Tag"]),
             });
 
         var needs = TrimCommand.NeedsOf(snapshot, "1_A")!;
         Assert.Equal(["Customer", "Product"], needs.Tables.Keys.Order(StringComparer.Ordinal));
-        Assert.True(needs.Tables["Product"].Data);
+        Assert.Equal(["Price"], needs.Tables["Product"].Columns!);
         Assert.Null(TrimCommand.NeedsOf(snapshot, "2_B")); // the uses of 3_C are unknown
         Assert.Null(TrimCommand.NeedsOf(snapshot, "3_C"));
     }

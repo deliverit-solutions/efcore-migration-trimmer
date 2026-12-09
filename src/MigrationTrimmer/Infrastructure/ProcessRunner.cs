@@ -33,6 +33,37 @@ internal static class ProcessRunner
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null)
     {
+        var (exitCode, output, error) = await RunCoreAsync(
+                fileName, arguments, workingDirectory, environment, p => p.StandardOutput.ReadToEndAsync(CancellationToken.None), cancellationToken)
+            .ConfigureAwait(false);
+        return new ProcessResult(exitCode, output, error);
+    }
+
+    /// <summary>Like <see cref="RunAsync"/>, but returns standard output as raw bytes (file contents from git).</summary>
+    public static async Task<(int ExitCode, byte[] StandardOutput, string StandardError)> RunBytesAsync(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        CancellationToken cancellationToken)
+    {
+        return await RunCoreAsync(fileName, arguments, workingDirectory, null, ReadBytesAsync, cancellationToken).ConfigureAwait(false);
+
+        static async Task<byte[]> ReadBytesAsync(Process process)
+        {
+            using var buffer = new MemoryStream();
+            await process.StandardOutput.BaseStream.CopyToAsync(buffer, CancellationToken.None).ConfigureAwait(false);
+            return buffer.ToArray();
+        }
+    }
+
+    private static async Task<(int ExitCode, T StandardOutput, string StandardError)> RunCoreAsync<T>(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        IReadOnlyDictionary<string, string>? environment,
+        Func<Process, Task<T>> readOutput,
+        CancellationToken cancellationToken)
+    {
         var startInfo = new ProcessStartInfo(fileName)
         {
             WorkingDirectory = workingDirectory,
@@ -72,7 +103,7 @@ internal static class ProcessRunner
             throw TrimmerException.Precondition($"Could not start '{fileName}': {ex.Message}");
         }
 
-        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stdout = readOutput(process);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         try
@@ -85,7 +116,7 @@ internal static class ProcessRunner
             throw;
         }
 
-        return new ProcessResult(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
+        return (process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
     }
 
     private static void TryKill(Process process)

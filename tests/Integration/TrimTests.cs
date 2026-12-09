@@ -1,11 +1,9 @@
-using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace MigrationTrimmer.IntegrationTests;
 
 /// <summary>End-to-end runs of trim, verify and restore against each provider fixture.</summary>
-public sealed partial class TrimTests
+public sealed class TrimTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -35,9 +33,7 @@ public sealed partial class TrimTests
 
         // Only the newest three files stay in full; on SQLite also Step01, whose whole model
         // Down(Step02) needs. More kept files mean a regression in the harness or the trimmers.
-        var keptCount = KeptCount().Match(trim.Output) is { Success: true } kept
-            ? int.Parse(kept.Groups[1].Value, CultureInfo.InvariantCulture)
-            : 0;
+        var keptCount = TrimReportLines.KeptCount(trim.Output);
         Assert.True(keptCount == (provider == Provider.Sqlite ? 4 : 3), trim.Output);
 
         // Only Designer files and the manifest changed.
@@ -139,7 +135,7 @@ public sealed partial class TrimTests
         var provider = Provider.Sqlite;
         await using var repository = await FixtureRepository.CreateAsync(Token);
         var designers = repository.DesignerFiles(provider);
-        string Id(int step) => Path.GetFileName(designers[step - 1]).Split('.')[0];
+        string Id(int step) => FixtureRepository.MigrationId(designers[step - 1]);
 
         // Move Step02's Designer class into Step01's Designer file (same file-scoped namespace).
         var step02 = await File.ReadAllLinesAsync(designers[1], Token);
@@ -148,12 +144,8 @@ public sealed partial class TrimTests
         File.Delete(designers[1]);
 
         // Make Step06's Down() throw while scripts are generated.
-        var step06 = Directory.GetFiles(repository.MigrationsDirectory(provider), "*_Step06.cs").Single();
-        var code = await File.ReadAllTextAsync(step06, Token);
-        var body = code.IndexOf('{', code.IndexOf("void Down(MigrationBuilder migrationBuilder)", StringComparison.Ordinal)) + 1;
-        Assert.True(body > 0, "Down() not found");
-        code = code.Insert(body, "\n        if (migrationBuilder is not null) { throw new System.InvalidOperationException(\"fixture: down is not supported\"); }\n");
-        await File.WriteAllTextAsync(step06, code, Token);
+        await repository.InsertIntoAsync(provider, "Step06", "Down",
+            "if (migrationBuilder is not null) { throw new System.InvalidOperationException(\"fixture: down is not supported\"); }", Token);
         await repository.CommitAllAsync("Two migrations in one file, throwing Down", Token);
 
         var trim = await repository.TrimAsync(provider, Token, "--dry-run");
@@ -176,13 +168,7 @@ public sealed partial class TrimTests
         var step04 = repository.DesignerFiles(provider).Single(f => f.EndsWith("_Step04.Designer.cs", StringComparison.Ordinal));
         var manifestPath = Path.Combine(repository.MigrationsDirectory(provider), "designer-trim.json");
         Assert.DoesNotContain(Path.GetFileName(step04), File.ReadAllText(manifestPath), StringComparison.Ordinal);
-        var commit = (await repository.GitAsync(Token, "log", "-1", "--format=%H", "--", step04)).Trim();
-        var relative = Path.GetRelativePath(repository.Root, step04).Replace('\\', '/');
-        var git = await Infrastructure.GitRepository.DiscoverAsync(repository.Root, Token);
-        var blob = await git.GetBlobSha256Async(commit, relative, Token);
-        var manifest = Manifest.TrimManifest.Load(manifestPath);
-        manifest.Set(Path.GetFileName(step04), new Manifest.ManifestEntry(commit, blob));
-        manifest.Save();
+        await repository.ListInManifestAsync(manifestPath, step04, Token);
         var trimmed = Designers.DesignerRewriter.Trim(Designers.SourceFile.Read(step04).Text).Text;
         Designers.SourceFile.Read(step04).WithText(trimmed).Write(step04);
 
@@ -192,6 +178,65 @@ public sealed partial class TrimTests
         Assert.Contains("_Step04 up: SQL differs", verify.Error, StringComparison.Ordinal);
     }
 
-    [GeneratedRegex(@"^Kept (\d+):", RegexOptions.Multiline)]
-    private static partial Regex KeptCount();
+    [Fact]
+    public async Task Unstable_sql_of_a_migration_that_reads_the_environment_is_left_out()
+    {
+        var provider = Provider.SqlServer;
+        await using var repository = await FixtureRepository.CreateAsync(Token);
+        var designers = repository.DesignerFiles(provider);
+        string Id(int step) => FixtureRepository.MigrationId(designers[step - 1]);
+        await repository.InsertIntoAsync(provider, "Step10", "Up", "migrationBuilder.Sql(\"-- run \" + Guid.NewGuid().ToString());", Token);
+        await repository.CommitAllAsync("Step10 writes a random value into its SQL", Token);
+
+        var trim = await repository.TrimAsync(provider, Token);
+
+        Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
+        Assert.Contains($"{Id(10)} up() generates different SQL on each run (Up() generates random values)", trim.Output, StringComparison.Ordinal);
+        Assert.Contains($"{Id(10)}  environment-dependent: Up() generates random values", trim.Output, StringComparison.Ordinal);
+        Assert.Contains($"{Id(9)}  environment-dependent next migration ({Id(10)})", trim.Output, StringComparison.Ordinal);
+
+        var verify = await repository.VerifyAsync(provider, Token);
+
+        Assert.True(verify.ExitCode == ExitCodes.Success, verify.ToString());
+        Assert.Contains("Left out 1 script(s) of migrations that read the environment", verify.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Unstable_sql_the_scanner_cannot_explain_stops_the_run()
+    {
+        var provider = Provider.SqlServer;
+        await using var repository = await FixtureRepository.CreateAsync(Token);
+        await repository.InsertIntoAsync(provider, "Step10", "Up",
+            "migrationBuilder.Sql(\"-- run \" + System.Diagnostics.Stopwatch.GetTimestamp().ToString(System.Globalization.CultureInfo.InvariantCulture));", Token);
+        await repository.CommitAllAsync("Step10 writes a timestamp into its SQL", Token);
+
+        var trim = await repository.TrimAsync(provider, Token, "--dry-run");
+
+        Assert.True(trim.ExitCode == ExitCodes.UsageOrPrecondition, trim.ToString());
+        Assert.Contains("Generated SQL is not deterministic", trim.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Files_listed_in_any_manifest_under_the_project_are_not_trimmed_again()
+    {
+        var provider = Provider.SqlServer;
+        await using var repository = await FixtureRepository.CreateAsync(Token);
+        var first = await repository.TrimAsync(provider, Token, "--dry-run");
+        Assert.True(first.ExitCode == ExitCodes.Success, first.ToString());
+        var id = TrimReportLines.Whole().Match(first.Output).Groups[1].Value;
+        Assert.False(string.IsNullOrEmpty(id), first.ToString());
+
+        // A manifest one directory above the Designer files, as an earlier run with another
+        // layout would have written it, lists that file.
+        var designer = repository.DesignerFiles(provider).Single(f => FixtureRepository.MigrationId(f) == id);
+        await repository.ListInManifestAsync(
+            Path.Combine(repository.PathOf(provider.MigrationsProject), Manifest.TrimManifest.FileName), designer, Token);
+        await repository.CommitAllAsync("Manifest above the Designer files", Token);
+
+        // --exclude matches it too: an already trimmed file is still reported in neither list.
+        var second = await repository.TrimAsync(provider, Token, "--dry-run", "--exclude", id);
+
+        Assert.True(second.ExitCode == ExitCodes.Success, second.ToString());
+        Assert.DoesNotContain($"  {id}  ", second.Output, StringComparison.Ordinal);
+    }
 }

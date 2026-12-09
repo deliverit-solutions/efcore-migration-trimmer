@@ -19,7 +19,9 @@
 //   <id>.<direction>.error             exception text, when generation throws
 //
 // GenerateScript always generates in script mode (SQL Server output contains GO batch
-// separators), the same scripts `dotnet ef migrations script [--idempotent]` writes.
+// separators), the same scripts `dotnet ef migrations script [--idempotent]` writes
+// (dotnet/efcore release/11.0, src/EFCore.Relational/Migrations/Internal/Migrator.cs,
+// Migrator.GenerateScript adds MigrationsSqlGenerationOptions.Script).
 //
 // Exit codes: 0 done (per-migration errors are in files), 10 fatal (bad arguments,
 // context not found or not creatable).
@@ -85,7 +87,9 @@ internal static class Program
                 $"but --project points to '{migrationsAssembly.GetName().Name}'.");
         }
 
-        var ids = efMigrations.Migrations.Keys.ToList(); // sorted by id, as EF applies them
+        // Sorted by id, as EF applies them: MigrationsAssembly.Migrations is a SortedList keyed by id
+        // (dotnet/efcore release/11.0, src/EFCore.Relational/Migrations/Internal/MigrationsAssembly.cs).
+        var ids = efMigrations.Migrations.Keys.ToList();
         var migrator = context.GetService<IMigrator>();
 
         Directory.CreateDirectory(options.OutputDirectory);

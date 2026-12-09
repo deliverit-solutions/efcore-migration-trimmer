@@ -22,7 +22,18 @@ deleting Designer files, replacing EF's scaffolder or SQL generator.
 
 - EF Core 11 / .NET 11 (EF Core 10 is an open decision)
 - SQL Server, SQLite, PostgreSQL (Npgsql); one migration set per provider
-- C# migrations in a git repository
+- C# migrations in a git repository (required, see below)
+
+Git requirements. All three commands stop with exit code 2 outside a git repository.
+
+- `trim` needs a clean tree of tracked files and builds in a temporary `git worktree` at
+  `HEAD` (committed files only), created in the system temp directory
+- A candidate's full version must be in a commit reachable from the main branch; other
+  files are kept ("full version is not on <branch> yet")
+- `verify` and `restore` read each full file from the commit recorded in the manifest at
+  the file's current path, so they need the full history (no shallow clone), recorded
+  commits that still exist (no history rewrite), and files that were not moved or renamed
+  after trimming
 
 ## 4. How EF Core uses the model
 
@@ -46,7 +57,10 @@ Consequences:
 
 `[DbContext]`, `[Migration]`, the class and method, and all model-level calls
 (`ProductVersion`, annotations, sequences). Only `modelBuilder.Entity(...)`
-statements are removed.
+statements are removed (and, in partial trimming, statements inside kept entities; section 11).
+
+Files are read as UTF-8, keeping a byte-order mark; a file that is not valid UTF-8 is read
+as Latin-1. Either way every byte outside the removed lines is written back unchanged.
 
 ## 6. CLI
 
@@ -69,7 +83,10 @@ Exit codes: `0` ok, `1` SQL differs, `2` usage or precondition error, `3` build 
    main branch
 2. Create a temporary `git worktree`; all experiments happen there
 3. Build; generate baseline SQL per migration, up and down, default and idempotent
-   scripts. Generate twice and stop if the output is not deterministic. A migration whose
+   scripts. Generate twice and stop if the output is not deterministic, unless the unstable
+   script belongs to a migration flagged as environment-dependent (section 10): its file and
+   the previous one stay in full, and the script is left out of the comparison with a
+   warning. A migration whose
    baseline script throws keeps Designer N (up) or N-1 (down); a file that holds more than
    one migration class is kept
 4. Remove all entity statements from every candidate
@@ -83,7 +100,15 @@ Exit codes: `0` ok, `1` SQL differs, `2` usage or precondition error, `3` build 
 9. Unless `--dry-run`: check that HEAD and the tracked tree did not change during the run,
    then write the manifest and copy the results to the real tree
 10. Report: trimmed (partial ones with the entities they keep, and those kept with their key
-    only), kept (with reason), lines and bytes removed
+    only), kept (with reason), lines and bytes removed. Kept reasons: `newest N (--keep-last)`,
+    `excluded (--exclude)`, `<file> holds more than one migration`,
+    `environment-dependent: <reason>`, `environment-dependent next migration (<id>)`,
+    `baseline up() throws`, `baseline down() of <id> throws`, `no Designer file found`,
+    `no entity statement can be removed safely (...)`, `full version is not on <branch> yet`,
+    `build error <code>`, `up() <difference>`, `down() of <id> <difference>`; after a failed
+    partial pass with `; a partial trim changed SQL too`, `; its partial trim did not compile`
+    or `; partial trimming was skipped`. Files listed in a manifest under the project and
+    files without entity statements are skipped and reported in neither list
 
 Never open a database connection.
 
@@ -110,24 +135,37 @@ startup project's deps.json and runtimeconfig.json, the way `dotnet ef` starts e
 {
   "version": 1,
   "files": {
-    "20240101120000_Name.Designer.cs": { "commit": "<full 40-character hash>", "sha256": "..." }
+    "20240101120000_Name.Designer.cs": { "commit": "<full commit hash>", "sha256": "..." }
   }
 }
 ```
 
 - Sorted keys, one entry per line
+- Location: the deepest directory common to all Designer files of the context (usually
+  `Migrations/`); `verify`, `restore` and `trim` find every manifest under the migrations
+  project (`bin/` and `obj/` excluded)
 - Keys are `.cs` paths relative to the manifest's directory, with `/`; no `..`
+- `commit` is the full hash (40 hex digits, or 64 in a SHA-256 repository) and `sha256` 64
+  hex digits; any other value is rejected (exit 2) before it reaches git;
+  `sha256` hashes the file as git stores it at that commit (the raw blob, before
+  line-ending conversion). `verify` and `restore` write the file as a checkout would
 - The commit must be reachable from main (squash merges and rebases drop branch hashes)
 - `restore` removes the entry; it refuses (exit 2, nothing written) when a trimmed file's
   entity statements were edited after trimming
 - `verify` materializes full files from the manifest in a temporary worktree and
-  compares SQL under the **current** EF and provider versions
+  compares SQL under the **current** EF and provider versions. A difference in an
+  environment-dependent migration is left out when the model its script uses (N for up, N-1
+  for down) is not trimmed, because trimming cannot have caused it
 
 ## 10. Exclusions
 
 Migrations whose `Up`/`Down` depend on environment, configuration, `ActiveProvider`
 or database contents: detect what is possible, list them, and support an explicit
 `--exclude`. A SQL diff on one machine cannot prove these.
+
+Detection looks at identifiers in the bodies of the overridden `Up` and `Down` only (never
+inside string literals, never in methods they call): `ActiveProvider`, `Environment`, `IConfiguration`, `ConfigurationManager`, `File`, `Directory`, `Random`, `DateTime.Now`/`UtcNow`, `DateTimeOffset.Now`/`UtcNow` and `Guid.NewGuid`. Such a
+migration and the previous one are kept in full, with a warning.
 
 ## 11. Partial trimming
 
@@ -168,8 +206,10 @@ For a file the whole-file pass had to keep, keep selected entities instead of th
   are rewritten into those shapes and trimmed
 - A deep proposal that changes the SQL falls back to whole entities (forced through an
   internal test hook)
-- Per provider: zero SQL diff; an empty database migrates; a part-way database with
-  data upgrades; `migrations add`/`remove` work after trimming
+- Per provider: zero SQL diff, `verify` passes, `restore` gives byte-identical files
+- SQLite additionally (real databases in memory): an empty database migrates; a part-way
+  database with data upgrades and rolls back; `migrations add`/`remove` work after trimming.
+  SQL Server and PostgreSQL are covered by the byte-identical SQL
 - Large history (opt-in, `EF_TRIM_LARGE_HISTORY=<migrations>`): a generated made-up library
   model with up to 300 migrations per provider (`tests/Integration/Fixtures/Library`) is
   trimmed and verified; the test writes lines and bytes removed and the time of each phase

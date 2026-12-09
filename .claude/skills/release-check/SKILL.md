@@ -17,7 +17,8 @@ nuget.org Trusted Publishing after a maintainer pushes the tag.
 ## 2. Gates (all must pass locally)
 - `dotnet build -c Release -warnaserror`
 - `dotnet format --verify-no-changes`
-- `dotnet test tests/Unit` and `dotnet test tests/Integration` (all three providers)
+- `dotnet test --project tests/Unit/MigrationTrimmer.UnitTests.csproj` and
+  `dotnet test --project tests/Integration/MigrationTrimmer.IntegrationTests.csproj` (all three providers)
 - `dotnet list package --vulnerable --include-transitive` shows nothing
 - `dotnet pack -c Release -o artifacts`, then install from `artifacts/` into a temporary
   tool path and run `dotnet ef-trim --help`

@@ -6,8 +6,8 @@
 ## Context
 
 The project starts as a public, MIT-licensed .NET tool. The specification
-([../specification.md](../specification.md)) is design only. These decisions were taken
-when the repository was set up.
+([../specification.md](../specification.md)) was design only at the time. These decisions
+were taken when the repository was set up.
 
 ## Decisions
 
@@ -28,5 +28,8 @@ when the repository was set up.
 ## Consequences
 
 - The SQL-generation spike (harness vs `dotnet ef`) must come first; it decides the architecture.
-- Integration tests need containers for SQL Server and PostgreSQL in CI.
+- Integration tests were expected to need containers for SQL Server and PostgreSQL in CI.
+  Superseded: SQL is generated without a database connection
+  ([ADR-0002](0002-sql-generation.md)), so CI needs no containers
+  ([quality gates](../quality-gates.md)).
 - EF Core 10 support stays an open decision (`plans/open-decisions.md`).

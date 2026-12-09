@@ -22,7 +22,6 @@ internal sealed record DeepTrimResult(string Text, IReadOnlyList<string> KeptEnt
 /// its other kept statements name, and the indexes that cover a kept property. Seed data
 /// (<c>HasData</c>) never stays: data operations carry their values and read only the
 /// columns from the model.</item>
-/// <item><c>HasData</c> stays only on tables whose rows the operations change.</item>
 /// <item><c>Navigation("X")</c> statements stay only while a kept statement defines X.</item>
 /// </list>
 /// Owned types and anything nested deeper are kept or removed with their statement.
@@ -318,7 +317,9 @@ internal static class DeepTrimmer
     /// (<c>X.M(b.Property&lt;int&gt;("Id"), ...)</c>), the method and call of that builder. The form
     /// comes from CSharpSnapshotGenerator.GenerateAnnotations, which writes calls declared outside
     /// EF Core Relational as type-qualified calls on the builder expression (dotnet/efcore v6.0.0
-    /// to v10.0.0, src/EFCore.Design/Migrations/Design/CSharpSnapshotGenerator.cs).
+    /// to v10.0.0, src/EFCore.Design/Migrations/Design/CSharpSnapshotGenerator.cs). EF Core 11
+    /// declares a local instead (release/11.0, same file, CSharpSnapshotGenerator.AppendChainedBuilderHeader);
+    /// only files written by older tools have this form.
     /// </summary>
     private static (string Method, InvocationExpressionSyntax Call)? TypeQualifiedReceiver(ExpressionSyntax? expression, string parameter) =>
         expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax, ArgumentList.Arguments: [var first, ..] }

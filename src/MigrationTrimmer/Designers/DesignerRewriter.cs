@@ -5,7 +5,11 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace MigrationTrimmer.Designers;
 
-internal sealed record TrimResult(string Text, int RemovedStatements);
+/// <summary>
+/// The trimmed text. <paramref name="KeptStatements"/> counts entity statements that could not
+/// be removed safely (a comment, directive or other code on their lines).
+/// </summary>
+internal sealed record TrimResult(string Text, int RemovedStatements, int KeptStatements = 0);
 
 /// <summary>
 /// Removes the <c>modelBuilder.Entity(...)</c> statements from <c>BuildTargetModel</c>.
@@ -20,22 +24,27 @@ internal static class DesignerRewriter
         var source = SourceText.From(text);
         var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
         var changes = new List<TextChange>();
+        var kept = 0;
 
         foreach (var method in FindBuildTargetModel(root))
         {
             var parameter = method.ParameterList.Parameters[0].Identifier.ValueText;
-            foreach (var statement in method.Body!.Statements.OfType<ExpressionStatementSyntax>())
+            foreach (var statement in method.Body!.Statements.OfType<ExpressionStatementSyntax>().Where(s => IsEntityStatement(s, parameter)))
             {
-                if (IsEntityStatement(statement, parameter) && TryGetRemovalSpan(source, statement, out var span))
+                if (TryGetRemovalSpan(source, statement, out var span))
                 {
                     changes.Add(new TextChange(span, string.Empty));
+                }
+                else
+                {
+                    kept++;
                 }
             }
         }
 
         if (changes.Count == 0)
         {
-            return new TrimResult(text, 0);
+            return new TrimResult(text, 0, kept);
         }
 
         var trimmed = source.WithChanges(changes).ToString();
@@ -48,7 +57,7 @@ internal static class DesignerRewriter
             throw new InvalidOperationException("Trimming produced invalid C#: " + errors[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture));
         }
 
-        return new TrimResult(trimmed, changes.Count);
+        return new TrimResult(trimmed, changes.Count, kept);
     }
 
     /// <summary>Number of entity statements the file still has.</summary>

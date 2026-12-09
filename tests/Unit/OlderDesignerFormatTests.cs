@@ -26,7 +26,7 @@ public sealed class OlderDesignerFormatTests
         [new TableUse("Customer", ["Name"])],
         [new TableUse("Order", ["CustomerId"]), new TableUse("Customer", ["Id"], Principal: true)],
         [new TableUse("Product", ["Id"], Principal: true)],
-        [new TableUse("Product", ["Id", "Price"], Data: true)],
+        [new TableUse("Product", ["Id", "Price"])],
         [new TableUse("Customer", null)],
         [new TableUse("Payment", ["Amount"])],
     ];

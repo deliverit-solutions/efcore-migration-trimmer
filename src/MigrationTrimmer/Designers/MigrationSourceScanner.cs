@@ -11,6 +11,44 @@ internal sealed record DesignerFileInfo(string Path, string MigrationId, string?
 /// <summary>An Up/Down body that reads something outside the model (environment, configuration...).</summary>
 internal sealed record EnvironmentDependency(string ClassFullName, string Reason);
 
+/// <summary>What <see cref="MigrationSourceScanner.Scan"/> found in a project's sources.</summary>
+internal sealed record SourceScan(IReadOnlyList<DesignerFileInfo> Designers, IReadOnlyList<EnvironmentDependency> Dependencies)
+{
+    /// <summary>The Designer files of one context and of the given migrations.</summary>
+    public List<DesignerFileInfo> DesignersOf(string contextType, IEnumerable<string> ids)
+    {
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        return Designers
+            .Where(d => d.ContextName is null || MigrationSourceScanner.ContextMatches(d.ContextName, contextType))
+            .Where(d => wanted.Contains(d.MigrationId))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Migrations among <paramref name="designers"/> whose Up/Down reads the environment, with the
+    /// first reason found, in source order.
+    /// </summary>
+    public Dictionary<string, string> EnvironmentDependentIds(IEnumerable<DesignerFileInfo> designers)
+    {
+        var idOfClass = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var designer in designers)
+        {
+            idOfClass.TryAdd(designer.ClassFullName, designer.MigrationId);
+        }
+
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var dependency in Dependencies)
+        {
+            if (idOfClass.TryGetValue(dependency.ClassFullName, out var id))
+            {
+                result.TryAdd(id, dependency.Reason);
+            }
+        }
+
+        return result;
+    }
+}
+
 /// <summary>Finds Designer files and environment-dependent migrations in a project's sources.</summary>
 internal static class MigrationSourceScanner
 {
@@ -61,12 +99,11 @@ internal static class MigrationSourceScanner
         EnumerateDirectories(projectDirectory)
             .SelectMany(d => Directory.EnumerateFiles(d, "*.cs").Order(StringComparer.Ordinal));
 
-    public static (IReadOnlyList<DesignerFileInfo> Designers, IReadOnlyList<EnvironmentDependency> Dependencies) Scan(
-        string projectDirectory)
+    public static SourceScan Scan(string projectDirectory)
     {
         // Files are parsed in parallel; the results keep the order of the files.
         var files = Concurrent.Map(EnumerateSourceFiles(projectDirectory).ToList(), ScanFile);
-        return (files.SelectMany(f => f.Designers).ToList(), files.SelectMany(f => f.Dependencies).ToList());
+        return new SourceScan(files.SelectMany(f => f.Designers).ToList(), files.SelectMany(f => f.Dependencies).ToList());
     }
 
     private static (List<DesignerFileInfo> Designers, List<EnvironmentDependency> Dependencies) ScanFile(string file)
@@ -74,7 +111,8 @@ internal static class MigrationSourceScanner
         var designers = new List<DesignerFileInfo>();
         var dependencies = new List<EnvironmentDependency>();
         {
-            var root = CSharpSyntaxTree.ParseText(SourceFile.Read(file).Text, path: file).GetCompilationUnitRoot();
+            var text = SourceFile.Read(file).Text;
+            var root = CSharpSyntaxTree.ParseText(text, path: file).GetCompilationUnitRoot();
             foreach (var type in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
                 var fullName = FullName(type);
@@ -104,6 +142,14 @@ internal static class MigrationSourceScanner
         return (designers, dependencies);
     }
 
+    /// <summary>True when a <c>[DbContext(typeof(X))]</c> type name names the context type.</summary>
+    internal static bool ContextMatches(string attributeTypeName, string contextFullName)
+    {
+        var name = attributeTypeName.Replace("global::", string.Empty, StringComparison.Ordinal);
+        return string.Equals(name, contextFullName, StringComparison.Ordinal)
+               || contextFullName.EndsWith("." + name, StringComparison.Ordinal);
+    }
+
     internal static string? FindEnvironmentDependency(SyntaxNode body)
     {
         foreach (var node in body.DescendantNodes())
@@ -111,16 +157,47 @@ internal static class MigrationSourceScanner
             switch (node)
             {
                 case MemberAccessExpressionSyntax access
-                    when EnvironmentMembers.TryGetValue($"{access.Expression}.{access.Name.Identifier.ValueText}", out var reason):
+                    when ReceiverName(access.Expression) is { } receiver
+                         && EnvironmentMembers.TryGetValue($"{receiver}.{access.Name.Identifier.ValueText}", out var reason):
                     return reason;
                 case IdentifierNameSyntax identifier
-                    when EnvironmentIdentifiers.TryGetValue(identifier.Identifier.ValueText, out var reason):
+                    when EnvironmentIdentifiers.TryGetValue(identifier.Identifier.ValueText, out var reason)
+                         && IsReference(identifier):
                     return reason;
             }
         }
 
         return null;
     }
+
+    /// <summary>The type name a member is read from: <c>DateTime</c> in <c>DateTime.Now</c>,
+    /// <c>System.DateTime.Now</c> and <c>global::System.DateTime.Now</c>.</summary>
+    private static string? ReceiverName(ExpressionSyntax expression) =>
+        expression switch
+        {
+            IdentifierNameSyntax name => name.Identifier.ValueText,
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            AliasQualifiedNameSyntax alias => alias.Name.Identifier.ValueText,
+            _ => null,
+        };
+
+    /// <summary>
+    /// False where the identifier only names something: an anonymous-type member or named
+    /// argument (<c>File = table.Column...</c>, <c>File: ...</c>), an object-initializer target,
+    /// or the member in <c>x.File</c>. A qualified type that is itself read from
+    /// (<c>System.IO.File.ReadAllText</c>) is a reference; <c>ActiveProvider</c> is always read as
+    /// a member (<c>migrationBuilder.ActiveProvider</c>).
+    /// </summary>
+    private static bool IsReference(IdentifierNameSyntax identifier) =>
+        identifier.Parent switch
+        {
+            NameEqualsSyntax or NameColonSyntax => false,
+            MemberAccessExpressionSyntax access when access.Name == identifier =>
+                identifier.Identifier.ValueText == "ActiveProvider"
+                || access.Parent is MemberAccessExpressionSyntax outer && outer.Expression == access,
+            AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax } assignment when assignment.Left == identifier => false,
+            _ => true,
+        };
 
     internal static string FullName(BaseTypeDeclarationSyntax type)
     {

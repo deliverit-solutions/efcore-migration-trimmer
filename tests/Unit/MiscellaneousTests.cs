@@ -120,6 +120,18 @@ public sealed class BuildOutputTests
         Assert.Equal(new CompilerError("/repo/Migrations/1_A.Designer.cs", 12, "CS1002", "; expected"), errors[0]);
         Assert.Equal(@"C:\repo\Migrations\2_B.Designer.cs", errors[1].File);
     }
+
+    [Fact]
+    public void Parses_compiler_errors_in_paths_with_parentheses()
+    {
+        const string output = """
+            C:\Users\Jan (Admin)\Temp\ef-trim-1\Migrations\1_A.Designer.cs(7,9): error CS1002: ; expected [C:\Users\Jan (Admin)\Temp\ef-trim-1\App.csproj]
+            """;
+
+        var error = Assert.Single(DotnetBuild.ParseErrors(output));
+
+        Assert.Equal(new CompilerError(@"C:\Users\Jan (Admin)\Temp\ef-trim-1\Migrations\1_A.Designer.cs", 7, "CS1002", "; expected"), error);
+    }
 }
 
 public sealed class EnvironmentDependencyTests
@@ -144,6 +156,11 @@ public sealed class EnvironmentDependencyTests
     [InlineData("""var v = Environment.GetEnvironmentVariable("X");""", "reads the process environment")]
     [InlineData("""var t = DateTime.UtcNow;""", "uses the current time")]
     [InlineData("""var s = File.ReadAllText("seed.sql");""", "reads files")]
+    [InlineData("""var g = System.Guid.NewGuid();""", "generates random values")]
+    [InlineData("""var s = System.IO.File.ReadAllText("seed.sql");""", "reads files")]
+    [InlineData("""var v = global::System.Environment.GetEnvironmentVariable("X");""", "reads the process environment")]
+    [InlineData("""var r = new System.Random(1);""", "generates random values")]
+    [InlineData("""var t = global::System.DateTime.Now;""", "uses the current time")]
     public void Detects_environment_dependent_code(string body, string reason) =>
         Assert.Equal(reason, Detect(body));
 
@@ -153,6 +170,67 @@ public sealed class EnvironmentDependencyTests
     [InlineData("""migrationBuilder.AddColumn<DateTime>(name: "CreatedAt", table: "Order");""")]
     public void Ignores_names_inside_strings(string body) =>
         Assert.Null(Detect(body));
+
+    [Theory]
+    [InlineData("""migrationBuilder.CreateTable(name: "Attachment", columns: table => new { Id = table.Column<int>(nullable: false), File = table.Column<byte[]>(nullable: true), Environment = table.Column<string>(nullable: true) });""")]
+    [InlineData("""var options = new Options { Random = 1, Directory = "x" };""")]
+    [InlineData("""Use(x => x.Environment, File: 1);""")]
+    public void Ignores_identifiers_that_only_name_a_column_or_member(string body) =>
+        Assert.Null(Detect(body));
+
+    [Theory]
+    [InlineData("""var random = new Random(1);""", "generates random values")]
+    [InlineData("""var d = Directory.GetFiles(".");""", "reads the file system")]
+    public void Detects_types_used_as_receivers_or_created(string body, string reason) =>
+        Assert.Equal(reason, Detect(body));
+}
+
+public sealed class SourceScannerTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("ef-trim-scan-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Fact]
+    public void Files_that_are_not_valid_utf8_are_scanned_like_any_other()
+    {
+        // 0xE9 is "e acute" in Windows-1252 and not valid UTF-8 on its own.
+        byte[] Latin1(string text) => System.Text.Encoding.Latin1.GetBytes(text);
+        File.WriteAllBytes(Path.Combine(_directory, "Repository.cs"), Latin1("// caf\u00e9\nclass Repository { }\n"));
+        File.WriteAllBytes(Path.Combine(_directory, "1_A.Designer.cs"), Latin1("""
+            // cafe
+            [DbContext(typeof(ShopContext))]
+            [Migration("1_A")]
+            partial class A
+            {
+                protected override void BuildTargetModel(ModelBuilder modelBuilder) { }
+            }
+            """.Replace("cafe", "caf\u00e9", StringComparison.Ordinal)));
+        File.WriteAllText(Path.Combine(_directory, "2_B.Designer.cs"), """
+            [DbContext(typeof(ShopContext))]
+            [Migration("2_B")]
+            partial class B
+            {
+                protected override void BuildTargetModel(ModelBuilder modelBuilder) { }
+            }
+            """);
+
+        var designers = MigrationSourceScanner.Scan(_directory).Designers;
+
+        Assert.Equal(["1_A", "2_B"], designers.Select(d => d.MigrationId));
+    }
+
+    [Fact]
+    public void A_file_that_is_not_valid_utf8_is_written_back_byte_for_byte()
+    {
+        byte[] bytes = [.. "// caf"u8, 0xE9, .. "\r\nclass A { }\n"u8];
+
+        var file = SourceFile.FromBytes(bytes);
+
+        Assert.True(file.IsLatin1);
+        Assert.Equal(bytes, file.ToBytes());
+        Assert.Equal(bytes[..^"class A { }\n".Length], file.WithText(file.Text.Replace("class A { }\n", "", StringComparison.Ordinal)).ToBytes());
+    }
 }
 
 public sealed class CommandLineTests

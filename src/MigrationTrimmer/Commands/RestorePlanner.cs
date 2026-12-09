@@ -17,28 +17,46 @@ internal static class RestorePlanner
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var difference in differences)
         {
-            var index = IndexOf(orderedIds, difference.MigrationId);
-            string? owner;
-            string reason;
-            if (difference.Direction == Direction.Up)
+            if (ModelOf(difference, orderedIds) is { } owner && trimmedIds.Contains(owner))
             {
-                owner = difference.MigrationId;
-                reason = $"up() {difference.Reason}";
-            }
-            else
-            {
-                owner = index > 0 ? orderedIds[index - 1] : null;
-                reason = $"down() of {difference.MigrationId} {difference.Reason}";
-            }
-
-            if (owner is not null && trimmedIds.Contains(owner))
-            {
-                result.TryAdd(owner, reason);
+                result.TryAdd(owner, difference.Direction == Direction.Up
+                    ? $"up() {difference.Reason}"
+                    : $"down() of {difference.MigrationId} {difference.Reason}");
             }
         }
 
         return result;
     }
+
+    /// <summary>
+    /// The migration whose target model the script was generated with: up(N) uses N, down(N)
+    /// uses N-1 (null for the first migration, whose down script uses no model).
+    /// </summary>
+    public static string? ModelOf(ScriptDifference difference, IReadOnlyList<string> orderedIds)
+    {
+        if (difference.Direction == Direction.Up)
+        {
+            return difference.MigrationId;
+        }
+
+        var index = IndexOf(orderedIds, difference.MigrationId);
+        return index > 0 ? orderedIds[index - 1] : null;
+    }
+
+    /// <summary>
+    /// Leaves out differences in migrations whose Up/Down reads the environment (their SQL may
+    /// change on every run) when the model their script uses is not trimmed: trimming cannot
+    /// have caused them. Used by both <c>trim</c> and <c>verify</c>.
+    /// </summary>
+    public static IReadOnlyList<ScriptDifference> WithoutEnvironmentNoise(
+        IReadOnlyList<ScriptDifference> differences,
+        IReadOnlyList<string> orderedIds,
+        IReadOnlyDictionary<string, string> environmentDependent,
+        IReadOnlySet<string> trimmedIds) =>
+        differences
+            .Where(d => !environmentDependent.ContainsKey(d.MigrationId)
+                        || ModelOf(d, orderedIds) is { } model && trimmedIds.Contains(model))
+            .ToList();
 
     private static int IndexOf(IReadOnlyList<string> ids, string id)
     {

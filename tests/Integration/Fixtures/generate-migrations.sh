@@ -9,7 +9,8 @@ cd "$(dirname "$0")"
 LATEST=$(grep -oE 'LatestStep = [0-9]+' Shared/ShopModel.cs | grep -oE '[0-9]+')
 
 # Step22 moves the only object out of the "billing" schema. EF Core never emits DropSchema
-# (MigrationsModelDiffer.Remove(string) returns nothing), so the end of Up() drops it by hand;
+# (dotnet/efcore release/11.0, src/EFCore.Relational/Migrations/Internal/MigrationsModelDiffer.cs:
+# MigrationsModelDiffer.Remove(string) returns no operations), so the end of Up() drops it by hand;
 # Down() already has the EnsureSchema that EF Core generates.
 patch_drop_schema() {
   local file

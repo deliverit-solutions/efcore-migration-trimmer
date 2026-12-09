@@ -19,7 +19,10 @@ containers are needed: SQL is generated without a database connection.
 
 ## Blocking a release
 
-All of the above, plus:
+All of the above, plus the items below. The maintainer checks them with `/release-check`
+before pushing the tag. The release workflow then checks that the tag matches the version,
+restores in locked mode, checks format and vulnerable packages, builds, runs the unit and
+integration tests, packs and publishes.
 
 - `dotnet list package --vulnerable --include-transitive` reports nothing
 - `CHANGELOG.md` has the version section; README status banner is correct

@@ -1,4 +1,5 @@
 using MigrationTrimmer.Commands;
+using MigrationTrimmer.Designers;
 using MigrationTrimmer.Sql;
 
 namespace MigrationTrimmer.UnitTests;
@@ -52,6 +53,23 @@ public sealed class PlanningTests
         Assert.Empty(result);
     }
 
+    [Fact]
+    public void Differences_of_environment_dependent_migrations_are_left_out_while_their_models_are_full()
+    {
+        ScriptDifference[] differences =
+        [
+            new("2_B", Direction.Up, "SQL differs"),   // model 2_B: full
+            new("3_C", Direction.Down, "SQL differs"), // model 2_B: full
+            new("3_C", Direction.Up, "SQL differs"),   // model 3_C: trimmed
+            new("4_D", Direction.Up, "SQL differs"),   // not environment-dependent
+        ];
+        var dependent = new Dictionary<string, string> { ["2_B"] = "reads files", ["3_C"] = "reads files" };
+
+        var result = RestorePlanner.WithoutEnvironmentNoise(differences, Ids, dependent, new HashSet<string> { "3_C", "4_D" });
+
+        Assert.Equal([("3_C", Direction.Up), ("4_D", Direction.Up)], result.Select(d => (d.MigrationId, d.Direction)));
+    }
+
     [Theory]
     [InlineData("20240101120000_AddOrders", "20240101120000_AddOrders", true)]
     [InlineData("20240101120000_AddOrders", "AddOrders", true)]
@@ -74,7 +92,7 @@ public sealed class PlanningTests
     [InlineData("global::Shop.ShopContext", "Shop.ShopContext", true)]
     [InlineData("ShopContext", "Shop.OtherShopContext", false)]
     public void Matches_context_names(string attribute, string fullName, bool expected) =>
-        Assert.Equal(expected, TrimCommand.ContextMatches(attribute, fullName));
+        Assert.Equal(expected, MigrationSourceScanner.ContextMatches(attribute, fullName));
 
     [Fact]
     public void Finds_the_common_directory()

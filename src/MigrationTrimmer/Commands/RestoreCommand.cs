@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using MigrationTrimmer.Infrastructure;
 using MigrationTrimmer.Manifest;
 
@@ -41,11 +40,7 @@ internal static class RestoreCommand
             var (manifest, key, entry) = item;
             var path = manifest.AbsolutePathOf(key);
             var relative = repository.RelativePath(path);
-            var blob = await repository.GetBlobAsync(entry.Commit, relative, token).ConfigureAwait(false);
-            if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(blob)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw TrimmerException.Precondition($"'{relative}' at {entry.Commit} does not match the sha256 in {manifest.Path}.");
-            }
+            await FullVersion.ReadCheckedBlobAsync(repository, entry, relative, manifest.Path, token).ConfigureAwait(false);
 
             var content = await repository.GetCheckoutContentAsync(entry.Commit, relative, token).ConfigureAwait(false);
             // Do not overwrite local work: the file must still be a trim (whole or partial) of the full one.
@@ -66,9 +61,11 @@ internal static class RestoreCommand
         },
         cancellationToken).ConfigureAwait(false);
 
+        // Past this point the run is not cancelled: a half-done write loop would leave full files
+        // that the manifest still lists, or a truncated file.
         foreach (var (manifest, key, path, content) in writes)
         {
-            await File.WriteAllBytesAsync(path, content, cancellationToken).ConfigureAwait(false);
+            File.WriteAllBytes(path, content);
             manifest.Remove(key);
         }
 

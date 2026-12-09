@@ -22,11 +22,7 @@ internal static class Concurrent
             }
         });
 
-        foreach (var error in errors)
-        {
-            error?.Throw();
-        }
-
+        ThrowFirst(errors);
         return results;
     }
 
@@ -60,11 +56,15 @@ internal static class Concurrent
             })
             .ConfigureAwait(false);
 
+        ThrowFirst(errors);
+        return results;
+    }
+
+    private static void ThrowFirst(ExceptionDispatchInfo?[] errors)
+    {
         foreach (var error in errors)
         {
             error?.Throw();
         }
-
-        return results;
     }
 }

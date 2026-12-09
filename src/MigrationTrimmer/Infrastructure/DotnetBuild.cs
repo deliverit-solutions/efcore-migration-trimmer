@@ -152,6 +152,8 @@ internal static partial class DotnetBuild
     }
 
     // e.g. /src/Migrations/X.Designer.cs(12,5): error CS1002: ; expected [/src/App.csproj]
-    [GeneratedRegex(@"^(?<file>[^\r\n(]+)\((?<line>\d+),\d+(?:,\d+,\d+)?\): error (?<code>[A-Z]+\d+): (?<message>[^\r\n]*?)(?: \[[^\]\r\n]*\])?\r?$", RegexOptions.Multiline)]
+    // The path may itself contain parentheses (C:\Users\Jan (Admin)\...): match lazily up to
+    // the first "(line,column): error".
+    [GeneratedRegex(@"^(?<file>[^\r\n]+?)\((?<line>\d+),\d+(?:,\d+,\d+)?\): error (?<code>[A-Z]+\d+): (?<message>[^\r\n]*?)(?: \[[^\]\r\n]*\])?\r?$", RegexOptions.Multiline)]
     private static partial Regex ErrorLine();
 }

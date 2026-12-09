@@ -30,6 +30,11 @@ jobs:
           version=$(dotnet msbuild src/MigrationTrimmer/MigrationTrimmer.csproj -getProperty:PackageVersion)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
       - run: dotnet restore MigrationTrimmer.slnx --locked-mode
+      - run: dotnet format MigrationTrimmer.slnx --verify-no-changes --no-restore
+      - name: vulnerable packages
+        run: |
+          dotnet list MigrationTrimmer.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          ! grep -q "has the following vulnerable packages" vulnerable.txt
       - run: dotnet build MigrationTrimmer.slnx --no-restore -c Release
       - run: dotnet test --project tests/Unit/MigrationTrimmer.UnitTests.csproj --no-build -c Release
       - run: dotnet test --project tests/Integration/MigrationTrimmer.IntegrationTests.csproj --no-build -c Release

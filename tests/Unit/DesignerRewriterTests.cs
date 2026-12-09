@@ -204,6 +204,7 @@ public sealed class DesignerRewriterTests
         var result = DesignerRewriter.Trim(source);
 
         Assert.Equal(0, result.RemovedStatements);
+        Assert.Equal(2, result.KeptStatements);
         Assert.Equal(source, result.Text);
     }
 

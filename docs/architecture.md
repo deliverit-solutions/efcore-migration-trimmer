@@ -10,10 +10,13 @@ SQL generation in [ADR-0002](decisions/0002-sql-generation.md).
 | CLI (`TrimmerApp`) | Commands `trim`, `verify`, `restore`; options, exit codes, report |
 | `Infrastructure/GitRepository` | Clean-tree check, temporary worktrees, file versions at a commit, reachability from main |
 | `Infrastructure/Concurrent` | Runs independent per-file work (git reads, parsing, rewriting) in parallel, results and errors in input order |
+| `Infrastructure/ProcessRunner` | The one wrapper for `git` and `dotnet` processes: arguments without a shell, stdout/stderr, exit code, cancellation |
+| `Infrastructure/Paths` | File path comparison as the file system does it (case-insensitive on Windows and macOS) |
 | `Infrastructure/DotnetBuild` | `dotnet build`, compiler-error parsing, project outputs via `dotnet msbuild -getProperty` |
+| `Designers/SourceFile` | Reads and writes source files byte for byte (UTF-8 with or without BOM, Latin-1 for files that are not valid UTF-8) |
 | `Designers/DesignerRewriter` | Roslyn-based: removes `modelBuilder.Entity(...)` statements from `BuildTargetModel` as whole lines, nothing else |
 | `Designers/PartialTrimmer` | Roslyn-based: keeps the entities of given tables and their closure, removes the other entity statements and stale `Navigation(...)` calls |
-| `Designers/DeepTrimmer`, `Designers/ModelNeeds` | Roslyn-based: from the columns, data changes and principal tables the operations need, keeps full entities with only the needed properties, key-only principals, and removes the rest ([ADR-0004](decisions/0004-trimming-inside-kept-entities.md)) |
+| `Designers/DeepTrimmer`, `Designers/ModelNeeds` | Roslyn-based: from the columns and principal tables the operations need, keeps full entities with only the needed properties, key-only principals, and removes the rest ([ADR-0004](decisions/0004-trimming-inside-kept-entities.md)) |
 | `Designers/MigrationSourceScanner` | Finds Designer files (`[Migration]` + `BuildTargetModel`) and environment-dependent `Up`/`Down` code |
 | `Sql/HarnessRunner` | Starts the harness with the startup project's deps.json/runtimeconfig.json; reads the scripts |
 | `MigrationTrimmer.Harness` | Runs inside the user's project: `DbContextActivator` + `IMigrator.GenerateScript` per migration and direction; lists the tables of each migration's operations and how each operation uses them (columns, data, principal) |
@@ -48,9 +51,12 @@ user tree ◄──(copy trimmed files + manifest, unless --dry-run)──┘
 ## Failure handling
 
 - Any exception, Ctrl+C or non-zero child process: remove the temporary worktree, leave the
-  user's tree untouched, return exit code 2 or 3.
+  user's tree untouched, return exit code 2 or 3 (1 when SQL differs and no trimmed file
+  explains it).
 - Build error in the loop: restore the file named in the compiler output and continue.
-- Non-deterministic baseline: stop with exit code 2 and show the differing migration.
+- Non-deterministic baseline: stop with exit code 2 and show the differing migration, unless
+  the migration reads the environment (its file and the previous one are kept; the script is
+  left out of the comparison with a warning).
 
 ## SQL generation
 

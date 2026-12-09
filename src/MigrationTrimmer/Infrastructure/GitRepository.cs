@@ -61,7 +61,9 @@ internal sealed class GitRepository
     /// <summary>The last commit that changed <paramref name="relativePath"/>, or null when it is not committed.</summary>
     public async Task<string?> GetLastCommitTouchingAsync(string relativePath, CancellationToken cancellationToken)
     {
-        var output = await RunCheckedAsync(["log", "-1", "--format=%H", "--", relativePath], cancellationToken)
+        // rev-list is plumbing: unlike `git log`, its output does not depend on log.* settings
+        // (log.showSignature would add gpg lines).
+        var output = await RunCheckedAsync(["rev-list", "-1", "HEAD", "--", relativePath], cancellationToken)
             .ConfigureAwait(false);
         var commit = output.Trim();
         return commit.Length == 0 ? null : commit;
@@ -161,42 +163,23 @@ internal sealed class GitRepository
     {
         var args = arguments.ToList();
         var result = await RunAsync(args, cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded)
-        {
-            throw TrimmerException.Precondition($"git {string.Join(' ', args)} failed: {result.StandardError.Trim()}");
-        }
-
+        ThrowIfFailed(args, result.ExitCode, result.StandardError);
         return result.StandardOutput;
     }
 
     private async Task<byte[]> GetBytesAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
         var args = arguments.ToList();
-        var startInfo = new System.Diagnostics.ProcessStartInfo("git")
-        {
-            WorkingDirectory = Root,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (var argument in args)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
+        var (exitCode, output, error) = await ProcessRunner.RunBytesAsync("git", args, Root, cancellationToken).ConfigureAwait(false);
+        ThrowIfFailed(args, exitCode, error);
+        return output;
+    }
 
-        using var process = System.Diagnostics.Process.Start(startInfo)
-                            ?? throw TrimmerException.Precondition("Could not start git.");
-        using var buffer = new MemoryStream();
-        var copy = process.StandardOutput.BaseStream.CopyToAsync(buffer, cancellationToken);
-        var error = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        await copy.ConfigureAwait(false);
-        if (process.ExitCode != 0)
+    private static void ThrowIfFailed(IEnumerable<string> arguments, int exitCode, string standardError)
+    {
+        if (exitCode != 0)
         {
-            throw TrimmerException.Precondition(
-                $"git {string.Join(' ', args)} failed: {(await error.ConfigureAwait(false)).Trim()}");
+            throw TrimmerException.Precondition($"git {string.Join(' ', arguments)} failed: {standardError.Trim()}");
         }
-
-        return buffer.ToArray();
     }
 }

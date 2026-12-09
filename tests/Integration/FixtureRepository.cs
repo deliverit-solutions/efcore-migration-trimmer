@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using MigrationTrimmer.Infrastructure;
+using MigrationTrimmer.Manifest;
 
 namespace MigrationTrimmer.IntegrationTests;
 
@@ -61,6 +64,33 @@ public sealed class FixtureRepository : IAsyncDisposable
 
     public IReadOnlyList<string> DesignerFiles(Provider provider) =>
         Directory.GetFiles(MigrationsDirectory(provider), "*.Designer.cs").Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>The migration id of a Designer file (20261209091749_Step37.Designer.cs: 20261209091749_Step37).</summary>
+    public static string MigrationId(string designerPath) => Path.GetFileName(designerPath).Split('.')[0];
+
+    /// <summary>Inserts <paramref name="statement"/> at the start of Up() or Down() of a migration.</summary>
+    public async Task InsertIntoAsync(Provider provider, string step, string method, string statement, CancellationToken cancellationToken)
+    {
+        var file = Directory.GetFiles(MigrationsDirectory(provider), $"*_{step}.cs").Single();
+        var code = await File.ReadAllTextAsync(file, cancellationToken);
+        var signature = code.IndexOf($"void {method}(MigrationBuilder migrationBuilder)", StringComparison.Ordinal);
+        Assert.True(signature >= 0, $"{method}() not found in {file}");
+        var body = code.IndexOf('{', signature) + 1;
+        await File.WriteAllTextAsync(file, code.Insert(body, "\n            " + statement + "\n"), cancellationToken);
+    }
+
+    /// <summary>Lists a Designer file in a manifest with its last committed version, as trim would.</summary>
+    public async Task ListInManifestAsync(string manifestPath, string designer, CancellationToken cancellationToken)
+    {
+        var git = await GitRepository.DiscoverAsync(Root, cancellationToken);
+        var relative = git.RelativePath(designer);
+        var commit = await git.GetLastCommitTouchingAsync(relative, cancellationToken);
+        Assert.NotNull(commit);
+        var sha = await git.GetBlobSha256Async(commit, relative, cancellationToken);
+        var manifest = TrimManifest.Load(manifestPath);
+        manifest.Set(manifest.KeyFor(designer), new ManifestEntry(commit, sha));
+        manifest.Save();
+    }
 
     public static async Task<ToolResult> RunToolAsync(CancellationToken cancellationToken, params string[] args)
     {
@@ -136,4 +166,21 @@ public sealed class FixtureRepository : IAsyncDisposable
             CopyDirectory(directory, Path.Combine(target, name));
         }
     }
+}
+
+/// <summary>Lines of the human-readable trim report.</summary>
+public static partial class TrimReportLines
+{
+    /// <summary>A file trimmed whole; group 1 is its migration id.</summary>
+    [GeneratedRegex(@"^  (\d{14}_\w+)\s+-[\d,]+ lines\r?$", RegexOptions.Multiline)]
+    public static partial Regex Whole();
+
+    [GeneratedRegex(@"^  \d{14}_\w+\s+-[\d,]+ lines \(partial:", RegexOptions.Multiline)]
+    public static partial Regex Partial();
+
+    [GeneratedRegex(@"^Kept (\d+):", RegexOptions.Multiline)]
+    private static partial Regex KeptHeader();
+
+    public static int KeptCount(string output) =>
+        KeptHeader().Match(output) is { Success: true } kept ? int.Parse(kept.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
 }

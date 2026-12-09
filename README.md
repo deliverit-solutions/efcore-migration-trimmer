@@ -38,7 +38,9 @@ A database at any point in your history upgrades exactly as before.
   (host-based setup or `IDesignTimeDbContextFactory`); like `dotnet ef`, the startup project
   must reference `Microsoft.EntityFrameworkCore.Design`
 - A provider: SQL Server, SQLite or PostgreSQL (Npgsql)
-- C# migrations in a **git** repository, with a clean working tree
+- C# migrations in a **git** repository, with a clean working tree. Git is not optional:
+  the tool builds in a temporary git worktree and restores full files from git history
+  (see [Git](#git) under Limitations)
 
 ## Installation
 
@@ -113,17 +115,28 @@ Trimmed 9 Designer file(s): 4,208 lines, 205,940 bytes removed.
   20240301120000_WidenName  -486 lines (partial: keeps MyApp.Customer; keys only: MyApp.Region)
   ...
 Kept 4:
-  20240401120000_AddSku     down() of 20240501120000_DropLegacy SQL differs
+  20240401120000_AddSku     down() of 20240501120000_DropLegacy SQL differs; a partial trim changed SQL too
   20240601120000_Reviews    newest 3 (--keep-last)
   ...
 Manifest: src/MyApp.Data/Migrations/designer-trim.json. Commit it together with the trimmed files.
 ```
 
-Files are also kept when a migration's `Up`/`Down` reads something outside the model
-(`ActiveProvider`, environment variables, configuration, files, the current time, random
-values such as `Guid.NewGuid()`), when the
-full version of a file is not on the main branch yet, when a migration already throws
-during SQL generation without trimming, or when one file holds more than one migration class.
+A file is kept for one of these reasons:
+
+| Reason in the report | Why |
+|---|---|
+| `newest 3 (--keep-last)`, `excluded (--exclude)` | Options |
+| `up() SQL differs`, `down() of <next> SQL differs` (or `throws`, `no longer throws`, `throws differently`; `(idempotent script)` for the idempotent script) | Trimming changed the SQL |
+| `build error CS…` | The trimmed file did not compile |
+| `environment-dependent: <what it reads>`, `environment-dependent next migration (<id>)` | `Up`/`Down` reads something outside the model (see [Limitations](#migrations-and-models)) |
+| `baseline up() throws`, `baseline down() of <next> throws` | SQL generation already fails without trimming |
+| `full version is not on <branch> yet` | See [Git](#git) |
+| `<file> holds more than one migration`, `no Designer file found` | File layout |
+| `no entity statement can be removed safely (...)` | Hand-edited file (see [Limitations](#migrations-and-models)) |
+
+When the partial pass was tried for a file and given up, the reason ends with
+`; a partial trim changed SQL too`, `; its partial trim did not compile` or
+`; partial trimming was skipped`.
 
 With `--dry-run` the report says "Would trim" and ends with "Dry run: no files were changed."
 Files already listed in a manifest and files without entity statements are skipped and
@@ -143,8 +156,17 @@ every EF Core or provider upgrade. In CI, check out the full history
 `--main-branch origin/main` there too: a CI checkout usually has no local `main` and no
 `origin/HEAD`, and `verify` checks that every recorded commit is on the main branch.
 
+When the SQL is identical, `verify` prints
+`OK: <n> migrations generate identical SQL with <m> trimmed Designer files.` and exits 0.
+Otherwise it writes `SQL differs in <n> script(s):`, one line per script
+(`<id> up: <reason>` or `<id> down: <reason>`) and
+`Run 'dotnet ef-trim restore --all' and trim again with the current EF Core version.` to
+stderr, and exits 1.
+
 Without a `designer-trim.json` (or with an empty one) `verify` prints "nothing to verify"
-and exits 0.
+and exits 0. Differences in migrations that read the environment (for example
+`Guid.NewGuid()` in `Up()`) are left out when the files their SQL uses are not trimmed, and
+`verify` says how many it left out.
 
 ```yaml
 - uses: actions/checkout@v4
@@ -173,8 +195,8 @@ longer match the full version, `restore` refuses (exit 2) and changes nothing.
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | SQL differs: `verify` found a difference, or `trim` found one no trimmed file explains |
-| `2` | Usage or precondition error (dirty tree, unreachable commit, bad option, SQL generation could not start), cancellation (Ctrl+C, SIGTERM) or an unexpected failure |
+| `1` | SQL differs: `verify` found a difference, `trim` found one no trimmed file explains, or the list of migrations changed while the tool ran |
+| `2` | Usage or precondition error (not a git repository, dirty tree, unreachable commit, bad option, invalid manifest, SQL generation could not start, baseline SQL that is not deterministic), cancellation (Ctrl+C, SIGTERM) or an unexpected failure |
 | `3` | `dotnet build` failed |
 
 ## How it works
@@ -196,6 +218,9 @@ to predict them. Instead it runs this loop:
    is touched only at the end.
 3. Build and generate the baseline SQL for every migration, up and down, both the default
    and the idempotent script. Generate it twice and stop if the output is not deterministic.
+   The exception is a script that changes on every run because its migration reads the
+   environment (see below). That migration and the one before it keep their full files, and
+   the script is left out of the comparison, with a warning.
 4. Remove every `modelBuilder.Entity(...)` statement from all candidate files.
 5. Build, regenerate the SQL, and compare it byte for byte with the baseline.
 6. If up(N) differs or throws, restore Designer N. If down(N) differs or throws,
@@ -254,7 +279,9 @@ with the trimmed files:
 ```
 
 It records where the full version of each trimmed file lives in git history (the full
-commit hash and the sha256 of the file at that commit). Keys are sorted and there is one
+commit hash and the sha256 of the file as git stores it at that commit, before line-ending
+conversion). A manifest whose `commit` is not a full hex hash (40 or 64 digits) or whose
+`sha256` is not 64 hex digits is rejected (exit 2). Keys are sorted and there is one
 entry per line, so merges stay simple. The commit must stay reachable from your main branch: squash merges and rebases drop branch
 commits, so trim on a branch based on main and keep the recorded commit on main.
 
@@ -277,22 +304,65 @@ phase, build times and how the history is generated: [docs/performance.md](docs/
 
 ## Limitations
 
+### Git
+
+The tool works only in a git repository, and the trimmed files stay tied to its history:
+
+- **No git, no tool.** `trim`, `verify` and `restore` stop with exit code 2 outside a git
+  repository. A copy of the project without `.git` (a source export, a zip) cannot be
+  trimmed, verified or restored.
+- **Clean working tree.** `trim` refuses to run with uncommitted changes to tracked files,
+  and checks again before it writes anything.
+- **Full versions must be on the main branch.** A file is trimmed only when the commit with
+  its full version is reachable from the main branch (`--main-branch`, default `origin/HEAD`,
+  then `main`, then `master`). Trim after the migrations are merged; files whose full
+  version is only on a feature branch are kept. The trim commit itself may be squash-merged
+  or rebased: the manifest points at commits already on the main branch.
+- **Full history in every clone that runs `verify` or `restore`.** The full files are read
+  from the commits recorded in `designer-trim.json`. In a shallow clone `verify` and `restore`
+  stop and ask for the full history; in CI use `fetch-depth: 0`.
+- **Do not rewrite the main branch's history** after trimming (`git filter-repo`, BFG, a
+  forced push that drops commits). The recorded commits would disappear and `verify` and
+  `restore` could no longer find the full files. If you must, run `restore --all` first and
+  trim again afterwards.
+- **Do not move or rename trimmed files.** `restore` and `verify` read each full file from
+  the recorded commit at the file's current path. To move migrations, run `restore --all`,
+  move them, commit, and trim again.
+- **Builds run in a temporary worktree** in the system temp directory, checked out at
+  `HEAD`. It contains only committed files: untracked or ignored files your build needs
+  (for example a local `appsettings.Development.json`) and `Directory.Build.props` or
+  `NuGet.config` files above the repository root are not there.
+
+### Migrations and models
+
 - **Environment-dependent migrations.** A SQL diff on one machine cannot prove
   migrations whose `Up`/`Down` depend on configuration, environment variables,
   `ActiveProvider` or database contents. The tool keeps the ones it can detect (and the
-  migration before them) and lists them as warnings; exclude others with `--exclude`.
-- **Builds run in a temporary worktree** that contains only committed files. Untracked or
-  ignored files your build needs (for example a local `appsettings.Development.json`) and
-  `Directory.Build.props` files above the repository root are not there.
+  migration before them) and lists them as warnings. It looks only at the code written
+  directly in `Up` and `Down`, for `ActiveProvider`, `Environment`, `IConfiguration`, `ConfigurationManager`, `File`, `Directory`, `Random`, `DateTime.Now`/`UtcNow`, `DateTimeOffset.Now`/`UtcNow` and `Guid.NewGuid`; methods they call are not
+  followed. Exclude other migrations with `--exclude`.
+- **Code that reads old target models.** The proof covers the SQL EF Core generates. Your
+  own code that reads `Migration.TargetModel` of an old migration (custom tooling, tests)
+  sees the trimmed model.
 - **Hand-edited Designer files.** An entity statement with a comment or directive in front
-  of it, or sharing a line with other code, is left in place.
-- **One provider per migration set.** Multi-provider migration sets in one project
-  are not supported.
+  of it, or sharing a line with other code, is left in place. A file that holds more than
+  one migration class is kept.
+- **Encoding.** Designer files are read as UTF-8 (a byte-order mark is kept). A file that
+  is not valid UTF-8 (a legacy code page) is read as Latin-1, so every byte outside the
+  removed lines is written back unchanged.
+- **The newest files stay.** The newest `--keep-last` files (at least 2) are never trimmed,
+  so `migrations add` and `migrations remove` keep working.
+- **One context per run.** Run the tool once per `DbContext` (`--context`).
+
+### Platform
+
+- **EF Core 11 only** in v1, with SQL Server, SQLite or PostgreSQL (Npgsql). One provider per
+  migration set; multi-provider migration sets in one project are not supported.
 - **C# only.** No VB.NET or F# migrations.
-- **EF Core 11 only** in v1.
-- **Git required.** Restoring relies on git history.
 - **Upgrading EF Core.** The proof holds for the EF Core and provider versions it ran
   with. Run `verify` after every upgrade; if it fails, `restore --all` and trim again.
+- **Build time and disk.** `trim` builds the project several times in a full checkout of
+  the repository, so it needs the disk space and the NuGet access of a normal build.
 
 ## Undoing a trim
 

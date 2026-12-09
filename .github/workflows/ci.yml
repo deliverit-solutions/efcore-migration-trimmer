@@ -52,7 +52,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - run: dotnet pack src/MigrationTrimmer/MigrationTrimmer.csproj -c Release -o artifacts
+      - run: dotnet restore MigrationTrimmer.slnx --locked-mode
+      - run: dotnet build MigrationTrimmer.slnx --no-restore -c Release
+      - run: dotnet pack src/MigrationTrimmer/MigrationTrimmer.csproj --no-build -c Release -o artifacts
       - name: install from the local feed and run --help
         run: |
           dotnet tool install EfCore.MigrationTrimmer --tool-path "$RUNNER_TEMP/tools" --add-source artifacts --prerelease

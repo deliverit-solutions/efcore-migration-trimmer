@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using static System.FormattableString;
 
 namespace MigrationTrimmer.IntegrationTests;
@@ -15,7 +14,7 @@ namespace MigrationTrimmer.IntegrationTests;
 /// code generator (the same files `dotnet ef migrations add` writes, without one build per
 /// migration).
 /// </summary>
-public sealed partial class LargeHistoryTests
+public sealed class LargeHistoryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -34,21 +33,22 @@ public sealed partial class LargeHistoryTests
 
         await using var repository = await FixtureRepository.CreateAsync(Token);
         var project = Path.Combine("Library", $"Library.{providerName}");
+        var provider = new Provider(providerName, project, project);
         var timer = Stopwatch.StartNew();
         await GenerateAsync(repository, providerName, steps, project);
         var generation = timer.Elapsed;
         await repository.CommitAllAsync($"{steps} library migrations", Token);
 
-        var designers = Directory.GetFiles(Path.Combine(repository.PathOf(project), "Migrations"), "*.Designer.cs");
+        var designers = repository.DesignerFiles(provider);
         var before = Measure(designers);
         var buildBefore = await MeasureBuildAsync(repository.PathOf(project), providerName);
 
-        var trim = await RunTimedAsync(["trim", "--project", repository.PathOf(project), "--startup-project", repository.PathOf(project), "--build-arg=-m:1"]);
+        var trim = await RunTimedAsync(["trim", .. repository.ProjectArgs(provider)]);
         Assert.True(trim.Result.ExitCode == ExitCodes.Success, trim.Result.ToString());
         var after = Measure(designers);
         var buildAfter = await MeasureBuildAsync(repository.PathOf(project), providerName);
 
-        var verify = await RunTimedAsync(["verify", "--project", repository.PathOf(project), "--startup-project", repository.PathOf(project), "--build-arg=-m:1"]);
+        var verify = await RunTimedAsync(["verify", .. repository.ProjectArgs(provider)]);
         Assert.True(verify.Result.ExitCode == ExitCodes.Success, verify.Result.ToString());
 
         var output = trim.Result.Output;
@@ -66,7 +66,7 @@ public sealed partial class LargeHistoryTests
             .AppendLine(Invariant($"| Before trimming | {buildBefore.Time.TotalSeconds:F1} s | {buildBefore.AssemblyBytes:N0} bytes |"))
             .AppendLine(Invariant($"| After trimming | {buildAfter.Time.TotalSeconds:F1} s | {buildAfter.AssemblyBytes:N0} bytes |"))
             .AppendLine()
-            .AppendLine(Invariant($"Files trimmed whole: {WholeCount().Count(output)}, partially: {PartialCount().Count(output)}, kept: {(KeptCount().Match(output) is { Success: true } k ? k.Groups[1].Value : "0")}."))
+            .AppendLine(Invariant($"Files trimmed whole: {TrimReportLines.Whole().Count(output)}, partially: {TrimReportLines.Partial().Count(output)}, kept: {TrimReportLines.KeptCount(output)}."))
             .AppendLine()
             .AppendLine("| Phase (trim) | Starts at | Takes |")
             .AppendLine("|---|---|---|");
@@ -150,16 +150,6 @@ public sealed partial class LargeHistoryTests
     private static string RuntimeInformationText() =>
         Invariant($"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
 
-    [GeneratedRegex(@"^  \d{14}_\w+\s+-[\d,]+ lines$", RegexOptions.Multiline)]
-    private static partial Regex WholeCount();
-
-    [GeneratedRegex(@"^  \d{14}_\w+\s+-[\d,]+ lines \(partial:", RegexOptions.Multiline)]
-    private static partial Regex PartialCount();
-
-    [GeneratedRegex(@"^Kept (\d+):", RegexOptions.Multiline)]
-    private static partial Regex KeptCount();
-
-    /// <summary>Records when each line was written.</summary>
     private sealed class TimedWriter(Stopwatch timer) : StringWriter(CultureInfo.InvariantCulture)
     {
         private readonly List<(TimeSpan, string)> lines = [];

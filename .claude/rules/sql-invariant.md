@@ -22,7 +22,11 @@ paths:
 - All experiments run in a temporary `git worktree`. The user's tree changes only in the
   final copy step, and not at all with `--dry-run` or `verify`. Clean up worktrees on every
   exit path, including exceptions and Ctrl+C.
-- Baseline SQL is generated twice; non-deterministic output stops the run with exit code 2.
+- Baseline SQL is generated twice. A script that differs between the runs stops the run with
+  exit code 2, unless its migration is one the scanner flags as reading the environment. Such a
+  file and the previous one are always kept in full, so the script is left out of every
+  comparison, with a warning. `verify` also leaves out differences in those migrations when
+  the model the script uses is not trimmed.
 - Exit codes are a public contract: 0 ok, 1 SQL differs, 2 usage/precondition, 3 build.
 - `designer-trim.json`: sorted keys, one entry per line, `version` field; a manifest
   format change bumps `version` and keeps reading the old one.

@@ -74,58 +74,63 @@ internal static class TrimCommand
         await workspace.BuildOrThrowAsync(restore: true, cancellationToken).ConfigureAwait(false);
 
         log.WriteLine("Generating baseline SQL (twice, to check it is deterministic)...");
+        // Parsing the sources does not depend on the SQL: run it while the harness runs.
+        var scanning = Task.Run(() => MigrationSourceScanner.Scan(workspace.MigrationsProjectDirectory), cancellationToken);
         var baseline = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
         var second = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
+        var scan = await scanning.ConfigureAwait(false);
+        var designers = scan.DesignersOf(baseline.ContextType, baseline.Ids);
+        var dependent = scan.EnvironmentDependentIds(designers);
+
+        // A script that differs between two runs proves nothing. It is accepted only from a
+        // migration whose Up/Down reads the environment: that file and the previous one are
+        // kept in full (PlanAsync), and its up script uses only its own model and its down
+        // script only the previous one (dotnet/efcore release/11.0,
+        // src/EFCore.Relational/Migrations/Internal/Migrator.cs, GenerateUpSql and
+        // GenerateDownSql), so trimming cannot change it. Differences in such migrations are
+        // left out of the comparisons (RestorePlanner.WithoutEnvironmentNoise); any other
+        // unstable script stops the run.
         var unstable = baseline.Compare(second);
-        if (unstable.Count > 0)
+        var unexplained = unstable.Where(d => !dependent.ContainsKey(d.MigrationId)).ToList();
+        if (unexplained.Count > 0)
         {
             throw TrimmerException.Precondition(
                 "Generated SQL is not deterministic, so it cannot prove anything. Differences between two runs:\n  " +
-                string.Join("\n  ", unstable.Take(10).Select(d => $"{d.MigrationId} {d.Direction.ToString().ToLowerInvariant()}")));
+                string.Join("\n  ", unexplained.Take(10).Select(d => $"{d.MigrationId} {d.Direction.ToString().ToLowerInvariant()}")));
         }
 
         log.WriteLine($"{baseline.Migrations.Count} migrations for {baseline.ContextType}.");
 
-        var plan = await PlanAsync(options, repository, workspace, baseline, mainBranch, cancellationToken).ConfigureAwait(false);
+        var plan = await PlanAsync(options, repository, workspace, baseline, designers, dependent, mainBranch, cancellationToken).ConfigureAwait(false);
         var kept = plan.Kept;
         var warnings = plan.Warnings;
+        foreach (var difference in unstable)
+        {
+            warnings.Add($"{difference.MigrationId} {difference.Direction.ToString().ToLowerInvariant()}() generates different SQL on each run " +
+                         $"({dependent[difference.MigrationId]}); it is left out of the SQL comparison.");
+        }
+
         var trimmed = new Dictionary<string, Candidate>(StringComparer.Ordinal);
 
-        // Pass 1: whole files.
-        // Parsing and rewriting are independent per file: run them in parallel, write in order.
-        var rewrites = Concurrent.Map(plan.Candidates, designer =>
+        // Pass 1: whole files, rewritten during planning.
+        foreach (var candidate in plan.Candidates)
         {
-            var original = SourceFile.Read(designer.Path);
-            try
-            {
-                return (Designer: designer, Original: original, Updated: original.WithText(DesignerRewriter.Trim(original.Text).Text), Error: (string?)null);
-            }
-            catch (InvalidOperationException ex)
-            {
-                return (Designer: designer, Original: original, Updated: (SourceFile?)null, Error: ex.Message);
-            }
-        });
-        foreach (var (designer, original, updated, error) in rewrites)
-        {
-            if (updated is null)
-            {
-                kept.Add(new KeptFile(designer.MigrationId, error!));
-                continue;
-            }
-
-            updated.Write(designer.Path);
-            trimmed[designer.MigrationId] = new Candidate(designer, original, updated, null, null);
+            candidate.Trimmed.Write(candidate.Designer.Path);
+            trimmed[candidate.Designer.MigrationId] = candidate;
         }
 
         log.WriteLine($"Trimmed {trimmed.Count} candidate files; checking SQL...");
-        var restored = new Dictionary<string, (Candidate File, string Reason)>(StringComparer.Ordinal);
-        await CheckSqlAsync(workspace, baseline, trimmed, (file, reason) => restored[file.Designer.MigrationId] = (file, reason), log, cancellationToken)
+        var restored = new Dictionary<string, (Candidate File, RestoreReason Reason)>(StringComparer.Ordinal);
+        await CheckSqlAsync(workspace, baseline, dependent, trimmed, (file, reason) => restored[file.Designer.MigrationId] = (file, reason), log, cancellationToken)
             .ConfigureAwait(false);
 
         // Pass 2: the files pass 1 had to restore keep only what their SQL can need (plans/0003),
         // or, where that version changes SQL, only the entities it can need (ADR-0003).
         var partial = new Dictionary<string, Candidate>(StringComparer.Ordinal);
-        var partialChecked = new HashSet<string>(StringComparer.Ordinal);
+        // Why the partial version of a file was given up, as the end of its "kept" reason.
+        var partialOutcome = new Dictionary<string, string>(StringComparer.Ordinal);
+        void RecordPartialOutcome(Candidate file, RestoreReason reason) =>
+            partialOutcome[file.Designer.MigrationId] = reason.BuildError ? "its partial trim did not compile" : "a partial trim changed SQL too";
         if (options.Partial)
         {
             foreach (var (id, tables) in baseline.Tables.Where(t => t.Value.UsesError is not null).OrderBy(t => t.Key, StringComparer.Ordinal))
@@ -138,7 +143,7 @@ internal static class TrimCommand
             // then write them and collect their warnings in migration order.
             var eligible = restored
                 .OrderBy(r => r.Key, StringComparer.Ordinal)
-                .Where(r => !r.Value.Reason.StartsWith("build error", StringComparison.Ordinal))
+                .Where(r => !r.Value.Reason.BuildError)
                 .Select(r => (Id: r.Key, r.Value.File, Tables: TablesNeededBy(baseline, r.Key)))
                 .Where(r => r.Tables is not null)
                 .ToList();
@@ -168,7 +173,6 @@ internal static class TrimCommand
 
                 first.Trimmed.Write(file.Designer.Path);
                 partial[id] = first;
-                partialChecked.Add(id);
                 if (deep is not null && plain is not null)
                 {
                     fallbacks[id] = plain;
@@ -181,8 +185,9 @@ internal static class TrimCommand
                 var retry = new Dictionary<string, Candidate>(StringComparer.Ordinal);
                 if (!await TryCheckSqlAsync(
                         partial,
-                        (file, _) =>
+                        (file, reason) =>
                         {
+                            RecordPartialOutcome(file, reason);
                             if (fallbacks.TryGetValue(file.Designer.MigrationId, out var fallback))
                             {
                                 retry[file.Designer.MigrationId] = fallback;
@@ -200,7 +205,7 @@ internal static class TrimCommand
                     }
 
                     log.WriteLine($"Trimmed {retry.Count} of them less deeply; checking SQL...");
-                    if (await TryCheckSqlAsync(retry, (_, _) => { }).ConfigureAwait(false))
+                    if (await TryCheckSqlAsync(retry, RecordPartialOutcome).ConfigureAwait(false))
                     {
                         foreach (var (id, file) in retry)
                         {
@@ -230,12 +235,12 @@ internal static class TrimCommand
         }
 
         // Pass 2 only adds to a result pass 1 already verified: when it fails, give up its files.
-        async Task<bool> TryCheckSqlAsync(Dictionary<string, Candidate> files, Action<Candidate, string> onRestore)
+        async Task<bool> TryCheckSqlAsync(Dictionary<string, Candidate> files, Action<Candidate, RestoreReason> onRestore)
         {
             var all = files.Values.ToList();
             try
             {
-                await CheckSqlAsync(workspace, baseline, files, onRestore, log, cancellationToken).ConfigureAwait(false);
+                await CheckSqlAsync(workspace, baseline, dependent, files, onRestore, log, cancellationToken).ConfigureAwait(false);
                 return true;
             }
             catch (TrimmerException ex)
@@ -244,6 +249,7 @@ internal static class TrimCommand
                 {
                     file.Original.Write(file.Designer.Path);
                     partial.Remove(file.Designer.MigrationId);
+                    partialOutcome.TryAdd(file.Designer.MigrationId, "partial trimming was skipped");
                 }
 
                 files.Clear();
@@ -256,7 +262,7 @@ internal static class TrimCommand
         {
             if (!partial.ContainsKey(id))
             {
-                kept.Add(new KeptFile(id, partialChecked.Contains(id) ? reason + "; a partial trim changed SQL too" : reason));
+                kept.Add(new KeptFile(id, partialOutcome.TryGetValue(id, out var outcome) ? $"{reason.Text}; {outcome}" : reason.Text));
             }
         }
 
@@ -298,6 +304,9 @@ internal static class TrimCommand
         IReadOnlyList<string>? KeptEntities,
         IReadOnlyList<string>? KeyOnlyEntities);
 
+    /// <summary>Why a check restored a file's full version.</summary>
+    private sealed record RestoreReason(string Text, bool BuildError);
+
     /// <summary>
     /// Builds and compares SQL with the baseline until nothing differs, restoring the full
     /// version of every file that explains a difference (up(N): file N; down(N): file N-1) or
@@ -308,8 +317,9 @@ internal static class TrimCommand
     private static async Task CheckSqlAsync(
         Workspace workspace,
         SqlSnapshot baseline,
+        IReadOnlyDictionary<string, string> environmentDependent,
         Dictionary<string, Candidate> trimmed,
-        Action<Candidate, string> onRestore,
+        Action<Candidate, RestoreReason> onRestore,
         TextWriter log,
         CancellationToken cancellationToken)
     {
@@ -321,7 +331,7 @@ internal static class TrimCommand
             if (!build.Succeeded)
             {
                 var broken = trimmed.Values
-                    .Where(t => build.Errors.Any(e => SamePath(e.File, t.Designer.Path)))
+                    .Where(t => build.Errors.Any(e => Paths.Same(e.File, t.Designer.Path)))
                     .ToList();
                 if (broken.Count == 0)
                 {
@@ -331,22 +341,23 @@ internal static class TrimCommand
 
                 foreach (var file in broken)
                 {
-                    var error = build.Errors.First(e => SamePath(e.File, file.Designer.Path));
-                    Restore(file.Designer.MigrationId, $"build error {error.Code}");
+                    var error = build.Errors.First(e => Paths.Same(e.File, file.Designer.Path));
+                    Restore(file.Designer.MigrationId, new RestoreReason($"build error {error.Code}", BuildError: true));
                 }
 
                 continue;
             }
 
             var snapshot = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
-            var differences = baseline.Compare(snapshot);
+            var trimmedIds = trimmed.Keys.ToHashSet(StringComparer.Ordinal);
+            var differences = RestorePlanner.WithoutEnvironmentNoise(baseline.Compare(snapshot), baseline.Ids, environmentDependent, trimmedIds);
             log.WriteLine($"  pass {iteration}: {differences.Count} SQL difference(s)");
             if (differences.Count == 0)
             {
                 return;
             }
 
-            var toRestore = RestorePlanner.FilesToRestore(differences, baseline.Ids, trimmed.Keys.ToHashSet(StringComparer.Ordinal));
+            var toRestore = RestorePlanner.FilesToRestore(differences, baseline.Ids, trimmedIds);
             if (toRestore.Count == 0)
             {
                 throw new TrimmerException(
@@ -357,11 +368,11 @@ internal static class TrimCommand
 
             foreach (var (id, reason) in toRestore)
             {
-                Restore(id, reason);
+                Restore(id, new RestoreReason(reason, BuildError: false));
             }
         }
 
-        void Restore(string id, string reason)
+        void Restore(string id, RestoreReason reason)
         {
             var file = trimmed[id];
             file.Original.Write(file.Designer.Path);
@@ -427,15 +438,8 @@ internal static class TrimCommand
         return new ModelNeeds(uses);
     }
 
-    private enum CandidateState
-    {
-        Candidate,
-        NothingToRemove,
-        NotOnMainBranch,
-    }
-
     private sealed record Plan(
-        IReadOnlyList<DesignerFileInfo> Candidates,
+        IReadOnlyList<Candidate> Candidates,
         List<KeptFile> Kept,
         List<string> Warnings,
         string ManifestDirectory);
@@ -445,15 +449,12 @@ internal static class TrimCommand
         GitRepository repository,
         Workspace workspace,
         SqlSnapshot baseline,
+        List<DesignerFileInfo> designers,
+        IReadOnlyDictionary<string, string> environmentDependent,
         string mainBranch,
         CancellationToken cancellationToken)
     {
         var ids = baseline.Ids;
-        var (allDesigners, dependencies) = MigrationSourceScanner.Scan(workspace.MigrationsProjectDirectory);
-        var designers = allDesigners
-            .Where(d => d.ContextName is null || ContextMatches(d.ContextName, baseline.ContextType))
-            .Where(d => ids.Contains(d.MigrationId, StringComparer.Ordinal))
-            .ToList();
 
         var duplicate = designers.GroupBy(d => d.MigrationId, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
@@ -470,12 +471,19 @@ internal static class TrimCommand
 
         var byId = designers.ToDictionary(d => d.MigrationId, StringComparer.Ordinal);
         var manifestDirectory = ToRealPath(repository, workspace, CommonDirectory(designers.Select(d => d.Path)));
-        var manifest = TrimManifest.Load(Path.Combine(manifestDirectory, TrimManifest.FileName));
+        // Files listed in any manifest under the project are already trimmed, also when this
+        // run's manifest directory differs from the one that recorded them.
+        // They are skipped and reported in neither list, whatever other rule applies to them.
+        var listedPaths = TrimManifest.ListedPaths(ToRealPath(repository, workspace, workspace.MigrationsProjectDirectory));
+        var alreadyTrimmed = designers
+            .Where(d => listedPaths.Contains(Path.GetFullPath(ToRealPath(repository, workspace, d.Path))))
+            .Select(d => d.MigrationId)
+            .ToHashSet(StringComparer.Ordinal);
 
         var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
         void Keep(string? id, string reason)
         {
-            if (id is not null)
+            if (id is not null && !alreadyTrimmed.Contains(id))
             {
                 reasons.TryAdd(id, reason);
             }
@@ -517,16 +525,10 @@ internal static class TrimCommand
             }
         }
 
-        foreach (var dependency in dependencies)
+        foreach (var (id, reason) in environmentDependent)
         {
-            var id = designers.FirstOrDefault(d => d.ClassFullName == dependency.ClassFullName)?.MigrationId;
-            if (id is null)
-            {
-                continue;
-            }
-
-            warnings.Add($"{id}: {dependency.Reason}; a SQL diff on one machine cannot prove it. Its model and the previous one are kept.");
-            Keep(id, $"environment-dependent: {dependency.Reason}");
+            warnings.Add($"{id}: {reason}; a SQL diff on one machine cannot prove it. Its model and the previous one are kept.");
+            Keep(id, $"environment-dependent: {reason}");
             Keep(Previous(id), $"environment-dependent next migration ({id})");
         }
 
@@ -553,46 +555,54 @@ internal static class TrimCommand
                 Keep(id, "no Designer file found");
             }
 
-            if (reasons.ContainsKey(id) || designer is null)
+            if (reasons.ContainsKey(id) || designer is null || alreadyTrimmed.Contains(id))
             {
                 continue;
             }
 
-            var realPath = ToRealPath(repository, workspace, designer.Path);
-            if (manifest.Files.ContainsKey(manifest.KeyFor(realPath)))
-            {
-                continue; // Already trimmed in an earlier run.
-            }
-
-            pending.Add((designer, repository.RelativePath(realPath)));
+            pending.Add((designer, repository.RelativePath(ToRealPath(repository, workspace, designer.Path))));
         }
 
-        // One parse and two git processes per file, independent of each other: run them in parallel.
-        var states = await Concurrent.MapAsync(pending, async (file, token) =>
+        // One rewrite and two git processes per file, independent of each other: run them in
+        // parallel. A file with nothing to remove is left alone; one whose entity statements
+        // cannot be removed, or whose full version is not on the main branch, is kept.
+        var proposals = await Concurrent.MapAsync(pending, async (file, token) =>
             {
-                if (DesignerRewriter.CountEntityStatements(SourceFile.Read(file.Designer.Path).Text) == 0)
+                var original = SourceFile.Read(file.Designer.Path);
+                TrimResult result;
+                try
                 {
-                    return CandidateState.NothingToRemove;
+                    result = DesignerRewriter.Trim(original.Text);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return (Candidate: (Candidate?)null, KeepReason: (string?)ex.Message);
+                }
+
+                if (result.RemovedStatements == 0)
+                {
+                    return (null, result.KeptStatements == 0
+                        ? null
+                        : "no entity statement can be removed safely (comments, directives or other code on their lines)");
                 }
 
                 var commit = await repository.GetLastCommitTouchingAsync(file.RelativePath, token).ConfigureAwait(false);
                 return commit is not null && await repository.IsAncestorAsync(commit, mainBranch, token).ConfigureAwait(false)
-                    ? CandidateState.Candidate
-                    : CandidateState.NotOnMainBranch;
+                    ? (new Candidate(file.Designer, original, original.WithText(result.Text), null, null), null)
+                    : (null, $"full version is not on {mainBranch} yet");
             },
             cancellationToken).ConfigureAwait(false);
 
-        var candidates = new List<DesignerFileInfo>();
+        var candidates = new List<Candidate>();
         for (var i = 0; i < pending.Count; i++)
         {
-            switch (states[i])
+            if (proposals[i].Candidate is { } candidate)
             {
-                case CandidateState.Candidate:
-                    candidates.Add(pending[i].Designer);
-                    break;
-                case CandidateState.NotOnMainBranch:
-                    Keep(pending[i].Designer.MigrationId, $"full version is not on {mainBranch} yet");
-                    break;
+                candidates.Add(candidate);
+            }
+            else if (proposals[i].KeepReason is { } reason)
+            {
+                Keep(pending[i].Designer.MigrationId, reason);
             }
         }
 
@@ -616,9 +626,9 @@ internal static class TrimCommand
                 "The repository changed while the tool was running (new commit, branch switch or edits). Nothing was written.");
         }
 
-        foreach (var file in files)
+        var targets = files.Select(f => (File: f, Real: ToRealPath(repository, workspace, f.Designer.Path))).ToList();
+        foreach (var (file, real) in targets)
         {
-            var real = ToRealPath(repository, workspace, file.Designer.Path);
             if (!File.Exists(real) || !File.ReadAllBytes(real).AsSpan().SequenceEqual(file.Original.ToBytes()))
             {
                 throw TrimmerException.Precondition($"'{real}' changed while the tool was running. Nothing was written.");
@@ -626,9 +636,9 @@ internal static class TrimCommand
         }
 
         var manifest = TrimManifest.Load(Path.Combine(manifestDirectory, TrimManifest.FileName));
-        var entries = await Concurrent.MapAsync(files, async (file, token) =>
+        var entries = await Concurrent.MapAsync(targets, async (target, token) =>
             {
-                var real = ToRealPath(repository, workspace, file.Designer.Path);
+                var real = target.Real;
                 var relative = repository.RelativePath(real);
                 var commit = await repository.GetLastCommitTouchingAsync(relative, token).ConfigureAwait(false)
                              ?? throw TrimmerException.Precondition($"'{relative}' is not committed.");
@@ -644,19 +654,12 @@ internal static class TrimCommand
         // Manifest first: an entry without a trimmed file is harmless (restore rewrites the same
         // content), a trimmed file without an entry could not be restored by the tool.
         manifest.Save();
-        foreach (var file in files)
+        foreach (var (file, real) in targets)
         {
-            file.Trimmed.Write(ToRealPath(repository, workspace, file.Designer.Path));
+            file.Trimmed.Write(real);
         }
 
         return manifest.Path;
-    }
-
-    internal static bool ContextMatches(string attributeTypeName, string contextFullName)
-    {
-        var name = attributeTypeName.Replace("global::", string.Empty, StringComparison.Ordinal);
-        return string.Equals(name, contextFullName, StringComparison.Ordinal)
-               || contextFullName.EndsWith("." + name, StringComparison.Ordinal);
     }
 
     /// <summary>Matches a full id (20240101120000_AddOrders), its name (AddOrders) or its timestamp.</summary>
@@ -697,10 +700,6 @@ internal static class TrimCommand
 
     private static string ToRealPath(GitRepository repository, Workspace workspace, string worktreePath) =>
         Path.Combine(repository.Root, Path.GetRelativePath(workspace.Root, worktreePath));
-
-    private static bool SamePath(string a, string b) =>
-        string.Equals(Path.GetFullPath(a), Path.GetFullPath(b),
-            OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static int IndexOf(IReadOnlyList<string> ids, string id)
     {

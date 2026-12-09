@@ -50,24 +50,34 @@ internal sealed class TrimManifest
         using (document)
         {
             var root = document.RootElement;
-            if (!root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number)
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw TrimmerException.Precondition($"'{path}' is not a JSON object.");
+            }
+
+            if (!root.TryGetProperty("version", out var versionElement) || versionElement.ValueKind != JsonValueKind.Number)
             {
                 throw TrimmerException.Precondition($"'{path}' has no version.");
             }
 
-            if (version.GetInt32() < 1)
+            if (!versionElement.TryGetInt32(out var version) || version < 1)
             {
-                throw TrimmerException.Precondition($"'{path}' has an invalid version {version.GetInt32()}.");
+                throw TrimmerException.Precondition($"'{path}' has an invalid version {versionElement.GetRawText()}.");
             }
 
-            if (version.GetInt32() > CurrentVersion)
+            if (version > CurrentVersion)
             {
                 throw TrimmerException.Precondition(
-                    $"'{path}' was written by a newer version of the tool (manifest version {version.GetInt32()}). Update the tool.");
+                    $"'{path}' was written by a newer version of the tool (manifest version {version}). Update the tool.");
             }
 
             if (root.TryGetProperty("files", out var files))
             {
+                if (files.ValueKind != JsonValueKind.Object)
+                {
+                    throw TrimmerException.Precondition($"'{path}': \"files\" must be an object.");
+                }
+
                 foreach (var file in files.EnumerateObject())
                 {
                     if (!IsValidKey(file.Name))
@@ -88,6 +98,20 @@ internal sealed class TrimManifest
                         throw TrimmerException.Precondition($"'{path}': entry '{file.Name}' needs commit and sha256.");
                     }
 
+                    // Both values reach git as arguments: only full hex object names, never
+                    // anything git could read as an option or a revision expression.
+                    if (!IsHex(commit, 40) && !IsHex(commit, 64))
+                    {
+                        throw TrimmerException.Precondition(
+                            $"'{path}': entry '{file.Name}' has commit '{commit}', which is not a full commit hash (40 or 64 hex digits).");
+                    }
+
+                    if (!IsHex(sha, 64))
+                    {
+                        throw TrimmerException.Precondition(
+                            $"'{path}': entry '{file.Name}' has sha256 '{sha}', which is not 64 hex digits.");
+                    }
+
                     manifest._files[file.Name] = new ManifestEntry(commit, sha);
                 }
             }
@@ -96,6 +120,8 @@ internal sealed class TrimManifest
         return manifest;
     }
 
+    private static bool IsHex(string value, int length) => value.Length == length && value.All(char.IsAsciiHexDigit);
+
     /// <summary>A relative path below the manifest's directory to a C# file: no rooting, no "..".</summary>
     internal static bool IsValidKey(string key) =>
         key.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
@@ -103,6 +129,10 @@ internal sealed class TrimManifest
         && !key.StartsWith('/')
         && !System.IO.Path.IsPathRooted(key)
         && key.Split('/').All(segment => segment.Length > 0 && segment != "." && segment != "..");
+
+    /// <summary>Full paths of every file listed in a manifest under <paramref name="projectDirectory"/>.</summary>
+    public static HashSet<string> ListedPaths(string projectDirectory) =>
+        FindAll(projectDirectory).SelectMany(m => m.Files.Keys.Select(m.AbsolutePathOf)).ToHashSet(Infrastructure.Paths.Comparer);
 
     /// <summary>Finds every manifest under a project directory (bin and obj excluded).</summary>
     public static IReadOnlyList<TrimManifest> FindAll(string projectDirectory) =>
