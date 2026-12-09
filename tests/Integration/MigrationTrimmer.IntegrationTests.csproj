@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <Using Include="Xunit" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <!-- Only for the MigrationOperation coverage test (reflection over EF Core's operation types). -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/MigrationTrimmer/MigrationTrimmer.csproj" />
+    <!-- The harness's operation analysis, compiled here because this project already has EF Core. -->
+    <Compile Include="../../src/MigrationTrimmer.Harness/OperationTables.cs" Link="Harness/OperationTables.cs" />
+    <!-- Rewrites EF Core 11 Designer code into the shapes older EF Core versions wrote. -->
+    <Compile Include="../Unit/DesignerFormats.cs" Link="Shared/DesignerFormats.cs" />
+    <!-- Fixtures are copied into temporary git repositories by the tests, never compiled here. -->
+    <Compile Remove="Fixtures/**" />
+    <None Remove="Fixtures/**" />
+    <!-- Integration tests build real projects; run them one at a time. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="FixturesDirectory" Value="$(MSBuildProjectDirectory)/Fixtures" />
+  </ItemGroup>
+  <Import Project="../../build/Harness.targets" />
+</Project>

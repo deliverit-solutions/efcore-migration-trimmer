@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  build:
+    name: build and unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore MigrationTrimmer.slnx --locked-mode
+      - run: dotnet build MigrationTrimmer.slnx --no-restore -c Release
+      - run: dotnet format MigrationTrimmer.slnx --verify-no-changes --no-restore
+        if: matrix.os == 'ubuntu-latest'
+      - run: dotnet test --project tests/Unit/MigrationTrimmer.UnitTests.csproj --no-build -c Release
+
+  integration:
+    name: integration tests (SQLite, SQL Server, PostgreSQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore MigrationTrimmer.slnx --locked-mode
+      - run: dotnet build MigrationTrimmer.slnx --no-restore -c Release
+      # SQL is generated without a database connection, so SQL Server and PostgreSQL need no containers.
+      - run: dotnet test --project tests/Integration/MigrationTrimmer.IntegrationTests.csproj --no-build -c Release
+
+  pack:
+    name: pack and install smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet pack src/MigrationTrimmer/MigrationTrimmer.csproj -c Release -o artifacts
+      - name: install from the local feed and run --help
+        run: |
+          dotnet tool install EfCore.MigrationTrimmer --tool-path "$RUNNER_TEMP/tools" --add-source artifacts --prerelease
+          "$RUNNER_TEMP/tools/dotnet-ef-trim" --help
+      - name: vulnerable packages
+        run: |
+          dotnet list MigrationTrimmer.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          ! grep -q "has the following vulnerable packages" vulnerable.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/

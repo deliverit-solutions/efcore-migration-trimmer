@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MigrationTrimmer/MigrationTrimmer.csproj" />
+    <Project Path="src/MigrationTrimmer.Harness/MigrationTrimmer.Harness.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Unit/MigrationTrimmer.UnitTests.csproj" />
+    <Project Path="tests/Integration/MigrationTrimmer.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Runs inside the user's startup project: the tool starts it with
+    dotnet exec with the startup project's deps.json and runtimeconfig.json,
+    the same way `dotnet ef` starts ef.dll. EF Core assemblies therefore come from the
+    user's project, not from this one. Keep dependencies to EF Core and the BCL only.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MigrationTrimmer.Harness</RootNamespace>
+    <!-- The harness is launched with the user's runtimeconfig, never its own. -->
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" />
+  </ItemGroup>
+</Project>

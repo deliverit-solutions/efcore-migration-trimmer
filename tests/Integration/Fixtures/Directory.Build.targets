@@ -1,0 +1,7 @@
+<Project>
+  <!-- Fixture model is shared by all providers; FIXTURE_* constants select provider-only features. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Shared/*.cs" Condition="'$(IncludeShopModel)' == 'true'" LinkBase="Shared" />
+    <Compile Include="$(MSBuildThisFileDirectory)Library/Shared/*.cs" Condition="'$(IncludeLibraryModel)' == 'true'" LinkBase="Shared" />
+  </ItemGroup>
+</Project>

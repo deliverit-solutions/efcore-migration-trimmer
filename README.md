@@ -1,2 +1,324 @@
 # efcore-migration-trimmer
-Entity Framework Core tool for migrations trimming
+
+A .NET global tool that shrinks old EF Core migration `*.Designer.cs` files without
+changing the SQL any migration generates, and proves it by diffing the SQL.
+
+> **Status: pre-release, not yet published.** `trim`, `verify` and `restore` work and are
+> tested on SQL Server, SQLite and PostgreSQL fixtures, but the tool has not been used on
+> real-world histories yet. Commands and options may change before `1.0`; see the
+> [roadmap](plans/roadmap.md) and the [specification](docs/specification.md).
+
+## Why
+
+Every EF Core migration ships with a `*.Designer.cs` file. Its `BuildTargetModel`
+method holds a **full copy of the model** as it was at that migration. With a large
+model (hundreds of tables) and a long migration history, these files can make up most of
+your source code and most of your compile time, even though EF reads almost none of
+that model for old migrations.
+
+`efcore-migration-trimmer` removes the entity definitions from old Designer files and
+keeps a file only where EF actually needs it. It does not decide by reasoning about
+the code. It decides by **generating the SQL for every migration, up and down, before
+and after trimming, and comparing the bytes.**
+
+### What it does not do
+
+- It does not squash, merge or delete migrations
+- It does not edit `Up()` or `Down()`
+- It does not touch `__EFMigrationsHistory` or any database
+- It does not delete Designer files; trimmed files keep their attributes and class
+- It does not replace EF Core's scaffolder or SQL generator
+
+A database at any point in your history upgrades exactly as before.
+
+## Requirements
+
+- .NET 11 SDK
+- EF Core 11, with a startup project that `dotnet ef migrations script` already works with
+  (host-based setup or `IDesignTimeDbContextFactory`); like `dotnet ef`, the startup project
+  must reference `Microsoft.EntityFrameworkCore.Design`
+- A provider: SQL Server, SQLite or PostgreSQL (Npgsql)
+- C# migrations in a **git** repository, with a clean working tree
+
+## Installation
+
+The tool will be published to nuget.org as a `0.x` prerelease:
+
+```bash
+# global
+dotnet tool install --global EfCore.MigrationTrimmer --prerelease
+
+# or local to the repository
+dotnet new tool-manifest   # once
+dotnet tool install EfCore.MigrationTrimmer --prerelease
+```
+
+The command is `dotnet ef-trim`.
+
+## Quick start
+
+> **Try it on a copy or a branch first**, and review the diff before you merge.
+
+```bash
+git switch -c trim-designers
+
+# 1. See what would be trimmed, without changing files
+dotnet ef-trim trim --project src/MyApp.Data --startup-project src/MyApp --dry-run
+
+# 2. Trim
+dotnet ef-trim trim --project src/MyApp.Data --startup-project src/MyApp
+
+# 3. Check that full and trimmed files generate identical SQL
+dotnet ef-trim verify --project src/MyApp.Data --startup-project src/MyApp
+
+git add -A && git commit -m "chore: trim old migration designers"
+```
+
+## Commands
+
+### `trim`
+
+```
+dotnet ef-trim trim --project <migrations project> [--startup-project <app project>]
+                    [--context <DbContext>] [--keep-last 3] [--exclude <migration>...]
+                    [--dry-run] [build options] [-- <args for the app>]
+```
+
+| Option | Description |
+|---|---|
+| `-p`, `--project` | Project that contains the migrations (folder or `.csproj`) |
+| `-s`, `--startup-project` | Project EF uses to create the `DbContext` (host or `IDesignTimeDbContextFactory`). Defaults to `--project` |
+| `-c`, `--context` | `DbContext` to use when the project has migrations for more than one (name or full name) |
+| `--keep-last` | Newest Designer files to leave untouched. Default `3`, minimum `2` |
+| `--exclude` | Migrations never to trim: full id, name or timestamp. Repeatable (see [Limitations](#limitations)) |
+| `--dry-run` | Run the full analysis and report, but do not change files |
+| `--no-partial` | Trim whole files only; skip the second pass that keeps just what a kept file needs |
+| `-- <args>` | Arguments passed to the application, as with `dotnet ef` |
+
+Build options, shared with `verify`:
+
+| Option | Description |
+|---|---|
+| `--configuration` | Build configuration. Default `Debug` |
+| `--framework` | Target framework, when the startup project targets several |
+| `--build-arg` | Extra argument for `dotnet build`, e.g. `--build-arg=-p:Flag=true`. Repeatable |
+| `--main-branch` | Branch that must contain the full Designer files. Default: `origin/HEAD`, then `main`, then `master` |
+
+At the end, `trim` reports which files it trimmed, which it kept and why, and how many
+lines and bytes it removed:
+
+```
+Trimmed 9 Designer file(s): 4,208 lines, 205,940 bytes removed.
+  20240101120000_Initial    -540 lines
+  20240301120000_WidenName  -486 lines (partial: keeps MyApp.Customer; keys only: MyApp.Region)
+  ...
+Kept 4:
+  20240401120000_AddSku     down() of 20240501120000_DropLegacy SQL differs
+  20240601120000_Reviews    newest 3 (--keep-last)
+  ...
+Manifest: src/MyApp.Data/Migrations/designer-trim.json. Commit it together with the trimmed files.
+```
+
+Files are also kept when a migration's `Up`/`Down` reads something outside the model
+(`ActiveProvider`, environment variables, configuration, files, the current time, random
+values such as `Guid.NewGuid()`), when the
+full version of a file is not on the main branch yet, when a migration already throws
+during SQL generation without trimming, or when one file holds more than one migration class.
+
+With `--dry-run` the report says "Would trim" and ends with "Dry run: no files were changed."
+Files already listed in a manifest and files without entity statements are skipped and
+appear in neither list.
+
+### `verify`
+
+```
+dotnet ef-trim verify --project <...> [--startup-project <...>] [--context <...>] [build options] [-- <args>]
+```
+
+Rebuilds the full Designer files from the restore manifest in a temporary worktree,
+generates SQL with full and trimmed files under the **EF Core and provider versions
+you use now**, and compares them. It never modifies files. Run it in CI and after
+every EF Core or provider upgrade. In CI, check out the full history
+(`fetch-depth: 0` on GitHub Actions): the full files are read from earlier commits. Pass
+`--main-branch origin/main` there too: a CI checkout usually has no local `main` and no
+`origin/HEAD`, and `verify` checks that every recorded commit is on the main branch.
+
+Without a `designer-trim.json` (or with an empty one) `verify` prints "nothing to verify"
+and exits 0.
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: dotnet tool restore
+- run: dotnet ef-trim verify --project src/MyApp.Data --startup-project src/MyApp --main-branch origin/main
+```
+
+### `restore`
+
+```
+dotnet ef-trim restore --project <...> (--migration <id>... | --all)
+```
+
+Brings back the original Designer file from git history, using the commit recorded in
+the manifest (checked against its sha256), and removes its manifest entry. The manifest is
+deleted when no entries are left. `restore` needs no build.
+
+`--migration` (`-m`) accepts the full id, the name part or the timestamp, and can be given
+more than once. If a trimmed file was edited afterwards so that its entity statements no
+longer match the full version, `restore` refuses (exit 2) and changes nothing.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | SQL differs: `verify` found a difference, or `trim` found one no trimmed file explains |
+| `2` | Usage or precondition error (dirty tree, unreachable commit, bad option, SQL generation could not start), cancellation (Ctrl+C, SIGTERM) or an unexpected failure |
+| `3` | `dotnet build` failed |
+
+## How it works
+
+EF Core uses the stored model of old migrations in a few narrow places:
+
+- **Up** of migration N is generated with the target model of N
+- **Down** of migration N is generated with the target model of N-1
+- `migrations remove` compares the last target model with the snapshot
+- SQL Server reads the model to rebuild indexes on `AlterColumn`
+- SQLite builds table rebuilds from the model
+
+Because these rules depend on the provider and the operation, the tool does not try
+to predict them. Instead it runs this loop:
+
+1. Check preconditions: no uncommitted changes to tracked files. A file whose full version
+   is not on the main branch yet is kept as it is.
+2. Create a temporary `git worktree`. All experiments happen there; your working tree
+   is touched only at the end.
+3. Build and generate the baseline SQL for every migration, up and down, both the default
+   and the idempotent script. Generate it twice and stop if the output is not deterministic.
+4. Remove every `modelBuilder.Entity(...)` statement from all candidate files.
+5. Build, regenerate the SQL, and compare it byte for byte with the baseline.
+6. If up(N) differs or throws, restore Designer N. If down(N) differs or throws,
+   restore Designer N-1.
+7. Repeat steps 5–6 until nothing differs. A compiler error in a trimmed file restores
+   that file.
+8. Partial trimming (skipped with `--no-partial`): every file step 6 restored keeps only
+   what Up(N) and Down(N+1) can need: the entities mapped to the tables they work on (with
+   their base types, entities on the same table and entities without a table), and in those
+   only the properties whose columns the operations name, the keys, and what the kept
+   statements use (foreign keys, discriminators, indexes on kept columns); seed data never
+   stays. Entities these point at, such as foreign-key principals, keep only their key
+   property, without its facets. Steps 5–7 run again for these files; a file whose version
+   still changes the SQL is tried again keeping whole entities, and then goes back to its
+   full version.
+9. Check that HEAD and your tracked files did not change while the tool ran, then update
+   the manifest and copy the result to your tree (skipped with `--dry-run`).
+
+SQL is generated through EF Core's own `IMigrator`, so no database connection is ever
+opened.
+
+### What a trimmed file looks like
+
+The file keeps everything except entity definitions:
+
+```csharp
+[DbContext(typeof(ShopContext))]
+[Migration("20240101120000_AddOrders")]
+partial class AddOrders
+{
+    protected override void BuildTargetModel(ModelBuilder modelBuilder)
+    {
+#pragma warning disable 612, 618
+        modelBuilder
+            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("Relational:MaxIdentifierLength", 128);
+
+        SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
+#pragma warning restore 612, 618
+    }
+}
+```
+
+## Restore manifest
+
+Every migration set gets a `designer-trim.json` file next to it. Commit it together
+with the trimmed files:
+
+```json
+{
+  "version": 1,
+  "files": {
+    "20240101120000_AddOrders.Designer.cs": { "commit": "3f1c9e…", "sha256": "9b2d4a…" }
+  }
+}
+```
+
+It records where the full version of each trimmed file lives in git history (the full
+commit hash and the sha256 of the file at that commit). Keys are sorted and there is one
+entry per line, so merges stay simple. The commit must stay reachable from your main branch: squash merges and rebases drop branch
+commits, so trim on a branch based on main and keep the recorded commit on main.
+
+## Performance
+
+On a generated made-up history with 300 migrations and 30 entity types (14-core Arm64 machine):
+
+| Provider | Designer lines before | after | removed | `trim` | `verify` |
+|---|---|---|---|---|---|
+| SQLite | 363,010 | 23,337 | 93.6% | 41 s | 22 s |
+| SQL Server | 378,370 | 22,230 | 94.1% | 44 s | 25 s |
+| PostgreSQL | 373,810 | 22,110 | 94.1% | 44 s | 24 s |
+
+After trimming, a full build of the 300-migration project takes 1.4 s instead of 4.8 to
+5.4 s, and the assembly shrinks from about 3.4 MB to 0.35 MB.
+
+Most of the time goes to building your project and generating its SQL. The tool's own work
+(git, Roslyn, writing files) takes about 3.5 s. Results for 100 migrations, the time of each
+phase, build times and how the history is generated: [docs/performance.md](docs/performance.md).
+
+## Limitations
+
+- **Environment-dependent migrations.** A SQL diff on one machine cannot prove
+  migrations whose `Up`/`Down` depend on configuration, environment variables,
+  `ActiveProvider` or database contents. The tool keeps the ones it can detect (and the
+  migration before them) and lists them as warnings; exclude others with `--exclude`.
+- **Builds run in a temporary worktree** that contains only committed files. Untracked or
+  ignored files your build needs (for example a local `appsettings.Development.json`) and
+  `Directory.Build.props` files above the repository root are not there.
+- **Hand-edited Designer files.** An entity statement with a comment or directive in front
+  of it, or sharing a line with other code, is left in place.
+- **One provider per migration set.** Multi-provider migration sets in one project
+  are not supported.
+- **C# only.** No VB.NET or F# migrations.
+- **EF Core 11 only** in v1.
+- **Git required.** Restoring relies on git history.
+- **Upgrading EF Core.** The proof holds for the EF Core and provider versions it ran
+  with. Run `verify` after every upgrade; if it fails, `restore --all` and trim again.
+
+## Undoing a trim
+
+```bash
+dotnet ef-trim restore --project src/MyApp.Data --all
+```
+
+Or revert the commit that trimmed the files. Both give you the original files back.
+
+## Compared with other tools
+
+| Project | Approach |
+|---|---|
+| [EfMigrationPack](https://github.com/OliveInnovations/EfMigrationPack) | Packs migrations |
+| [designerless-migrations](https://github.com/moberghr/designerless-migrations) | Does not generate Designer files for new migrations |
+| [msbuild.entityframeworkcore.removedesignercompilation](https://github.com/michelz/msbuild.entityframeworkcore.removedesignercompilation) | Excludes Designer files from compilation |
+
+`efcore-migration-trimmer` works on your **existing** history and proves equivalence
+with a SQL diff on SQL Server, SQLite and PostgreSQL.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security issues as described in
+[SECURITY.md](SECURITY.md), not in public issues.
+
+## License
+
+[MIT](LICENSE) © deliverIT Solutions sp. z o.o.
