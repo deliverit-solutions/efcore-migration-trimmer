@@ -1,0 +1,6 @@
+# Check out text files with LF on every platform. The unit tests build their CRLF cases from
+# LF sources on purpose (DesignerRewriterTests, DeepTrimmerTests); a CRLF checkout
+# (core.autocrlf on Windows) would turn their raw string literals into CRLF as well.
+* text=auto eol=lf
+
+*.png binary
