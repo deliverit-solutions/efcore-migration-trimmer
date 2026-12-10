@@ -203,9 +203,13 @@ public sealed class ProjectReferenceTests : IDisposable
             Assert.Skip("This account cannot create symbolic links (Windows without developer mode).");
         }
 
-        Assert.Equal(
-            Path.Combine(Paths.ResolveLinks(real), "inner", "missing"),
-            Paths.ResolveLinks(Path.Combine(link, "inner", "missing")));
+        // Compared by what the path points at, not by its spelling: on Windows the final target
+        // comes from GetFinalPathNameByHandle, which spells out 8.3 short names (RUNNER~1)
+        // that Path.GetTempPath() keeps.
+        var resolved = Paths.ResolveLinks(Path.Combine(link, "inner", "missing"));
+        Assert.EndsWith(Path.Combine("real", "inner", "missing"), resolved, StringComparison.Ordinal);
+        Assert.DoesNotContain(Path.DirectorySeparatorChar + "link" + Path.DirectorySeparatorChar, resolved, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(Path.GetDirectoryName(resolved)), resolved);
         Assert.Equal(
             Paths.ResolveLinks(Path.GetTempPath()),
             Paths.TempDirectory);
