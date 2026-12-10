@@ -1,0 +1,36 @@
+<Project>
+  <!--
+    Copies the SQL-generation harness next to the importing project's output, in harness/.
+    The harness is built against EF Core but never referenced: at run time it is started
+    with the user's own deps.json, so the tool package ships no EF Core assemblies.
+  -->
+  <PropertyGroup>
+    <_HarnessProject>$(MSBuildThisFileDirectory)../src/MigrationTrimmer.Harness/MigrationTrimmer.Harness.csproj</_HarnessProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(_HarnessProject)" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <Target Name="_CollectHarnessFiles">
+    <MSBuild Projects="$(_HarnessProject)" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_HarnessTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_HarnessOutDir>@(_HarnessTargetPath->'%(RootDir)%(Directory)')</_HarnessOutDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_HarnessFile Include="$(_HarnessOutDir)MigrationTrimmer.Harness.dll;$(_HarnessOutDir)MigrationTrimmer.Harness.pdb;$(_HarnessOutDir)MigrationTrimmer.Harness.runtimeconfig.json" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_CopyHarness" AfterTargets="Build" DependsOnTargets="_CollectHarnessFiles">
+    <Copy SourceFiles="@(_HarnessFile)" DestinationFolder="$(OutDir)harness" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="_PublishHarness" BeforeTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="_CollectHarnessFiles">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_HarnessFile)" RelativePath="harness/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

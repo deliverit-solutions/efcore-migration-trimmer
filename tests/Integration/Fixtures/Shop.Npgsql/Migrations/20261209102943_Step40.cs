@@ -1,0 +1,28 @@
+using Microsoft.EntityFrameworkCore.Migrations;
+
+#nullable disable
+
+namespace Shop.Npgsql.Migrations;
+
+/// <inheritdoc />
+public partial class _20261209102943_Step40 : Migration
+{
+    /// <inheritdoc />
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.CreateIndex(
+            name: "IX_Supplier_Name",
+            schema: "shop",
+            table: "Supplier",
+            column: "Name");
+    }
+
+    /// <inheritdoc />
+    protected override void Down(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.DropIndex(
+            name: "IX_Supplier_Name",
+            schema: "shop",
+            table: "Supplier");
+    }
+}

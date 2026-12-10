@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as described
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the bug could let trimmed files generate different SQL without being reported, or is a security issue, please report it privately (see SECURITY.md).
+        Do not paste proprietary schemas or migrations; use a made-up reproduction.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you run, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and output
+      description: The full command and its output (exit code included).
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options:
+        - SQL Server
+        - SQLite
+        - PostgreSQL (Npgsql)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: "ef-trim 1.0.0, EF Core 11.0.x, provider 11.0.x, .NET SDK 11.0.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows
+        - macOS
+        - Linux
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A link to a small made-up repository or the relevant migration snippets.

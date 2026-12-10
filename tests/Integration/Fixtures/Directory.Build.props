@@ -1,0 +1,11 @@
+<Project>
+  <!-- Fixtures are self-contained: integration tests copy this folder into a temporary
+       git repository, so nothing may come from the repository root. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CA1861</NoWarn>
+  </PropertyGroup>
+</Project>

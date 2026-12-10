@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Migrations project, separate from the startup project (host-based setup). -->
+  <PropertyGroup>
+    <IncludeShopModel>true</IncludeShopModel>
+    <DefineConstants>$(DefineConstants);FIXTURE_SQLITE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+  </ItemGroup>
+</Project>

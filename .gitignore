@@ -1,0 +1,45 @@
+# .NET build output
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.binlog
+*.nupkg
+*.snupkg
+coverage*.xml
+coverage*.json
+
+# secrets (templates: env.example — no leading dot)
+.env
+.env.*
+
+# claude local
+.claude/settings.local.json
+CLAUDE.local.md
+
+# tool caches
+.cache/
+
+# IDE / editor project files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vs/
+.vscode/
+*.code-workspace
+.fleet/
+.zed/
+.history/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+
+# os
+.DS_Store
+Thumbs.db
+*.log
