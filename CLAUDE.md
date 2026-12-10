@@ -54,9 +54,7 @@ plans/                         future: roadmap, open decisions, execution plans
 ## Conventions
 
 - Language: everything in English (code, docs, commits, issues).
-- Commits: Conventional Commits, branch per change, PR to `main`. **No Claude attribution**:
-  no `Co-Authored-By` trailers, no "Generated with Claude Code" in commits, PRs, code or docs.
-  Claude is mentioned only in `.claude/` and this file.
+- Commits: Conventional Commits, branch per change, PR to `main`.
 - Public repo: no names, models, schemas or migrations from commercial products in code,
   fixtures, samples, tests or issues. Use made-up domains (shop, library, blog).
 - Never open a database connection from the tool. SQL comes from `IMigrator` only.

@@ -23,7 +23,6 @@ were taken when the repository was set up.
 | Publishing | CI only, nuget.org Trusted Publishing; first release `1.0.0` (amended 2026-12-10: was "`0.x` prereleases first", dropped after a successful run on a large real-world history) | API key in CI secrets; manual publishing |
 | Community | Open-source contribution setup: CONTRIBUTING, Code of Conduct, issue and PR templates | Internal-only repo |
 | Quality gates | Build + format + unit, integration per provider, pack smoke test | Unit tests only |
-| Attribution | No AI attribution in commits, PRs or published content | n/a |
 
 ## Consequences
 

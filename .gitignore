@@ -17,6 +17,7 @@ coverage*.json
 
 # claude local
 .claude/settings.local.json
+CLAUDE.local.md
 
 # tool caches
 .cache/

@@ -17,7 +17,6 @@ Procedure:
    install command matches the PackageId in the csproj.
 4. Check every relative link in README.md, CONTRIBUTING.md, docs/ and plans/ resolves.
 5. Grep public files (README, docs, samples, tests, src) for anything that looks like a
-   commercial product, client name, internal host or personal email, and for AI attribution
-   lines ("Co-Authored-By", "Generated with").
+   commercial product, client name, internal host or personal email.
 
 Output: a table `priority | file:line | problem | fix`. Do not edit files.
