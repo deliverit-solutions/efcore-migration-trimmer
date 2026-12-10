@@ -1,6 +1,6 @@
 # Architecture
 
-Status: implemented (`0.1.0-preview.1`). Behavior is defined in [specification.md](specification.md);
+Status: implemented (`1.0.0`). Behavior is defined in [specification.md](specification.md);
 SQL generation in [ADR-0002](decisions/0002-sql-generation.md).
 
 ## Components
@@ -11,7 +11,8 @@ SQL generation in [ADR-0002](decisions/0002-sql-generation.md).
 | `Infrastructure/GitRepository` | Clean-tree check, temporary worktrees, file versions at a commit, reachability from main |
 | `Infrastructure/Concurrent` | Runs independent per-file work (git reads, parsing, rewriting) in parallel, results and errors in input order |
 | `Infrastructure/ProcessRunner` | The one wrapper for `git` and `dotnet` processes: arguments without a shell, stdout/stderr, exit code, cancellation |
-| `Infrastructure/Paths` | File path comparison as the file system does it (case-insensitive on Windows and macOS) |
+| `Reporting/` | Console output: `Terminal` (what stdout can show), `Reporter` (steps with spinner, progress bar and duration, or plain lines; `--verbose` details), `TrimReportWriter` (statistics, per-file groups with explanations) |
+| `Infrastructure/Paths` | File path comparison as the file system does it (case-insensitive on Windows and macOS); the temp folder with symbolic links resolved, where worktrees and SQL output go (a worktree under macOS's `/var` → `/private/var` link loses transitive project references in restore) |
 | `Infrastructure/DotnetBuild` | `dotnet build`, compiler-error parsing, project outputs via `dotnet msbuild -getProperty` |
 | `Designers/SourceFile` | Reads and writes source files byte for byte (UTF-8 with or without BOM, Latin-1 for files that are not valid UTF-8) |
 | `Designers/DesignerRewriter` | Roslyn-based: removes `modelBuilder.Entity(...)` statements from `BuildTargetModel` as whole lines, nothing else |
@@ -22,6 +23,7 @@ SQL generation in [ADR-0002](decisions/0002-sql-generation.md).
 | `MigrationTrimmer.Harness` | Runs inside the user's project: `DbContextActivator` + `IMigrator.GenerateScript` per migration and direction; lists the tables of each migration's operations and how each operation uses them (columns, data, principal) |
 | `Sql/SqlSnapshot`, `Commands/RestorePlanner` | Byte-for-byte comparison; up(N) → keep N, down(N) → keep N-1 |
 | `Commands/Workspace` | The temporary worktree: build, generate SQL, map paths; removed on dispose |
+| `Commands/WorktreeInputs` | Copies the files of initialized submodules and the `--include` paths into the worktree; explains a build that fails there |
 | `Commands/TrimCommand` | Planning (keep-last, exclude, environment, baseline errors, main branch), trim loop, apply |
 | `Manifest/TrimManifest` | Reads and writes `designer-trim.json` (sorted, one entry per line, versioned) |
 

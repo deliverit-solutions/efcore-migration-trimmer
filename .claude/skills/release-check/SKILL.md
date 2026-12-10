@@ -1,7 +1,7 @@
 ---
 name: release-check
 description: Manual pre-release checklist for a NuGet release of EfCore.MigrationTrimmer (version, changelog, gates, docs, package contents). Run only when the user asks to prepare a release.
-argument-hint: "<version, e.g. 0.2.0-preview.1>"
+argument-hint: "<version, e.g. 1.0.0 or 1.1.0>"
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,8 @@ Claude prepares and checks; it never publishes. Publishing happens only in CI vi
 nuget.org Trusted Publishing after a maintainer pushes the tag.
 
 ## 1. Version
-- SemVer; `0.x` releases carry a prerelease suffix until the stable decision in `plans/`.
+- SemVer, stable from `1.0.0`: a breaking change to the CLI (commands, options, exit codes)
+  or the manifest format needs a new major version; new options are a minor version.
 - The version is set in one place (`Directory.Build.props`), and the tag will be `v<version>`.
 
 ## 2. Gates (all must pass locally)
@@ -24,7 +25,7 @@ nuget.org Trusted Publishing after a maintainer pushes the tag.
   tool path and run `dotnet ef-trim --help`
 
 ## 3. Package contents
-- Unzip the `.nupkg`: README.md, LICENSE expression MIT, icon (if any), repository URL and
+- Unzip the `.nupkg`: README.md, LICENSE expression MIT, icon.png, repository URL and
   commit, no test or sample files, no `.pdb` unless intended, deterministic build on.
 
 ## 4. Docs

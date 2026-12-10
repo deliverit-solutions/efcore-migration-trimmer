@@ -1,6 +1,7 @@
 using MigrationTrimmer.Designers;
 using MigrationTrimmer.Infrastructure;
 using MigrationTrimmer.Manifest;
+using MigrationTrimmer.Reporting;
 using MigrationTrimmer.Sql;
 
 namespace MigrationTrimmer.Commands;
@@ -14,7 +15,7 @@ internal sealed record VerifyReport(int FilesChecked, int MigrationsCompared, IR
 /// </summary>
 internal static class VerifyCommand
 {
-    public static async Task<VerifyReport> RunAsync(ProjectOptions options, TextWriter log, CancellationToken cancellationToken)
+    public static async Task<VerifyReport> RunAsync(ProjectOptions options, Reporter reporter, CancellationToken cancellationToken)
     {
         var migrationsProject = DotnetBuild.ResolveProjectFile(options.Project);
         var startupProject = DotnetBuild.ResolveProjectFile(options.StartupProject ?? options.Project);
@@ -25,11 +26,13 @@ internal static class VerifyCommand
         var entries = manifests.SelectMany(m => m.Files.Select(f => (Manifest: m, Key: f.Key, Entry: f.Value))).ToList();
         if (entries.Count == 0)
         {
-            log.WriteLine($"No {TrimManifest.FileName} with entries found; nothing to verify.");
+            reporter.Line($"No {TrimManifest.FileName} with entries found; nothing to verify.");
             return new VerifyReport(0, 0, []);
         }
 
         var mainBranch = await repository.ResolveMainBranchAsync(options.MainBranch, cancellationToken).ConfigureAwait(false);
+        reporter.Line($"Full versions must be on {mainBranch}.");
+        var step = reporter.Start($"Reading the full versions of {entries.Count} trimmed files from git history");
         var head = await repository.GetHeadCommitAsync(cancellationToken).ConfigureAwait(false);
 
         // Read and check the full versions before building anything.
@@ -48,10 +51,19 @@ internal static class VerifyCommand
                     "After a squash merge or rebase, run `restore` and `trim` again on the merged branch.");
             }
 
-            return (RealPath: realPath, Content: await repository.GetCheckoutContentAsync(entry.Commit, relative, token).ConfigureAwait(false));
+            return (RealPath: realPath, Relative: relative, entry.Commit,
+                Content: await repository.GetCheckoutContentAsync(entry.Commit, relative, token).ConfigureAwait(false));
         },
         cancellationToken).ConfigureAwait(false);
 
+        foreach (var file in fullVersions.OrderBy(f => f.Relative, StringComparer.Ordinal))
+        {
+            step.Detail($"{file.Relative}  full version from {file.Commit[..Math.Min(12, file.Commit.Length)]}");
+        }
+
+        step.Complete();
+
+        step = reporter.Start("Building with the trimmed Designer files and generating SQL");
         await using var workspace = await Workspace.CreateAsync(
                 repository, head, options, migrationsProject, startupProject, cancellationToken)
             .ConfigureAwait(false);
@@ -66,18 +78,23 @@ internal static class VerifyCommand
             }
         }
 
-        log.WriteLine("Building with trimmed Designer files...");
+        step.SetStatus("building");
         await workspace.BuildOrThrowAsync(restore: true, cancellationToken).ConfigureAwait(false);
-        var trimmed = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
+        step.SetStatus("generating SQL");
+        var trimmed = await workspace.GenerateSqlAsync(cancellationToken, step.Runs(0, 1)).ConfigureAwait(false);
+        step.Complete($"{trimmed.Migrations.Count} migrations");
 
-        log.WriteLine($"Building with the full versions of {fullVersions.Length} Designer files...");
-        foreach (var (realPath, content) in fullVersions)
+        step = reporter.Start($"Building with the full versions of {fullVersions.Length} Designer files and generating SQL");
+        step.SetStatus("building");
+        foreach (var file in fullVersions)
         {
-            await File.WriteAllBytesAsync(workspace.Map(realPath), content, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(workspace.Map(file.RealPath), file.Content, cancellationToken).ConfigureAwait(false);
         }
 
         await workspace.BuildOrThrowAsync(restore: false, cancellationToken).ConfigureAwait(false);
-        var full = await workspace.GenerateSqlAsync(cancellationToken).ConfigureAwait(false);
+        step.SetStatus("generating SQL");
+        var full = await workspace.GenerateSqlAsync(cancellationToken, step.Runs(0, 1)).ConfigureAwait(false);
+        step.Complete($"{full.Migrations.Count} migrations");
 
         var all = full.Compare(trimmed);
         if (all.Count == 0)
@@ -96,7 +113,11 @@ internal static class VerifyCommand
         var differences = RestorePlanner.WithoutEnvironmentNoise(all, full.Ids, scan.EnvironmentDependentIds(designers), trimmedIds);
         if (all.Count > differences.Count)
         {
-            log.WriteLine($"Left out {all.Count - differences.Count} script(s) of migrations that read the environment and whose models are not trimmed.");
+            reporter.Line($"Left out {all.Count - differences.Count} script(s) of migrations that read the environment and whose models are not trimmed.");
+            foreach (var leftOut in all.Except(differences))
+            {
+                reporter.Detail($"{leftOut.MigrationId} {(leftOut.Direction == Direction.Up ? "up" : "down")}: {leftOut.Reason}");
+            }
         }
 
         return new VerifyReport(fullVersions.Length, full.Migrations.Count, differences);

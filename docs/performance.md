@@ -1,7 +1,7 @@
 # Performance
 
 Measured with the opt-in large-history test (`tests/Integration/LargeHistoryTests.cs`, see
-`CONTRIBUTING.md`) on 2026-12-09, at version `0.1.0-preview.1` (unreleased).
+`CONTRIBUTING.md`) on 2026-12-09, before the `1.0.0` release (the code was then versioned `0.1.0-preview.1`).
 
 ## The history
 

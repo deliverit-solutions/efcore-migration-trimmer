@@ -5,7 +5,7 @@
 | # | Decision | Options | Recommendation | Status |
 |---|---|---|---|---|
 | 1 | SQL generation | A. generated harness calling `IMigrator.GenerateScript`; B. `dotnet ef migrations script --no-build` | Prebuilt harness in the startup project's context | **decided**: ADR-0002 |
-| 2 | EF Core 10 support | v1 EF 11 only; add EF 10 later; multi-target from the start | Decide after the `0.x` cycle | open |
+| 2 | EF Core 10 support | v1 EF 11 only; add EF 10 later; multi-target from the start | Decide after feedback on `1.0.0` | open |
 | 3 | How users upgrade client databases (affects which paths `verify` must cover) | `Migrate()`, migration bundle, idempotent SQL script | Cover all three in fixtures if feasible | open |
 | 4 | Typical migration count per provider (performance target for the loop) | n/a | Collect from early users; aim for 500+ migrations | open |
 | 5 | CLI parser library | System.CommandLine; Spectre.Console.Cli; hand-written | System.CommandLine (Microsoft) | **decided** |
@@ -17,9 +17,5 @@
 
 ## Project data
 
-- Enable GitHub private vulnerability reporting in the repository settings (SECURITY.md
-  offers it next to contact@deliverit.pl).
-- Trusted Publishing policy on the nuget.org organization "deliverIT" for this repository's
-  release workflow (package ID `EfCore.MigrationTrimmer` was free on 2026-12-08).
-- Package icon: add `icon.png` (128×128 or larger) at the repository root; the csproj picks it
-  up automatically.
+None open. Repository and nuget.org settings for publishing are tracked in
+[`roadmap.md`](roadmap.md) (Phase 3).

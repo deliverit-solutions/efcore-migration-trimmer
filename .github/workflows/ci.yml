@@ -21,8 +21,10 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       - run: dotnet restore MigrationTrimmer.slnx --locked-mode
@@ -35,8 +37,10 @@ jobs:
     name: integration tests (SQLite, SQL Server, PostgreSQL)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       - run: dotnet restore MigrationTrimmer.slnx --locked-mode
@@ -48,8 +52,10 @@ jobs:
     name: pack and install smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       - run: dotnet restore MigrationTrimmer.slnx --locked-mode
@@ -57,13 +63,13 @@ jobs:
       - run: dotnet pack src/MigrationTrimmer/MigrationTrimmer.csproj --no-build -c Release -o artifacts
       - name: install from the local feed and run --help
         run: |
-          dotnet tool install EfCore.MigrationTrimmer --tool-path "$RUNNER_TEMP/tools" --add-source artifacts --prerelease
+          dotnet tool install EfCore.MigrationTrimmer --tool-path "$RUNNER_TEMP/tools" --add-source artifacts
           "$RUNNER_TEMP/tools/dotnet-ef-trim" --help
       - name: vulnerable packages
         run: |
           dotnet list MigrationTrimmer.slnx package --vulnerable --include-transitive | tee vulnerable.txt
           ! grep -q "has the following vulnerable packages" vulnerable.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: artifacts/

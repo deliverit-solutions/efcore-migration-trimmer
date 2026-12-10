@@ -1,6 +1,6 @@
 # efcore-migration-trimmer: specification
 
-Status: **implemented as `0.1.0-preview.1`, not published.** Partial trimming (section 11)
+Status: **implemented as `1.0.0`.** Partial trimming (section 11)
 is implemented ([ADR-0003](decisions/0003-partial-trimming.md),
 [ADR-0004](decisions/0004-trimming-inside-kept-entities.md)). Open questions are tracked in [`plans/open-decisions.md`](../plans/open-decisions.md).
 
@@ -27,9 +27,22 @@ deleting Designer files, replacing EF's scaffolder or SQL generator.
 Git requirements. All three commands stop with exit code 2 outside a git repository.
 
 - `trim` needs a clean tree of tracked files and builds in a temporary `git worktree` at
-  `HEAD` (committed files only), created in the system temp directory
+  `HEAD`, created in the system temp directory. The worktree gets the committed files, the
+  tracked files of initialized submodules (copied from the user's tree: `git worktree add`
+  leaves them empty; a submodule that is not at the recorded commit or has tracked changes
+  stops the run with exit code 2) and the untracked files of the paths given with
+  `--include` (inside the repository; tracked files always come from the commit; folders
+  without `bin/`, `obj/`, `.vs/`, `.git`). A failed build there lists the compiler errors,
+  MSBuild and NuGet problems without a location (MSB9008, NU…), project references the
+  worktree lacks (ignored, not committed, outside the repository, missing), ignored files in
+  the projects' folders, and files above the repository root that the user's build uses:
+  every `NuGet.config`, and the nearest `Directory.Build.*` or `Directory.Packages.props`
+  when no file of that name lies between the project and the root. The explanation is best
+  effort and never replaces the build error (exit code 3)
 - A candidate's full version must be in a commit reachable from the main branch; other
-  files are kept ("full version is not on <branch> yet")
+  files are kept ("full version is not on <branch> yet"). The main branch is `--main-branch`, else
+  the upstream of the current branch, else `origin/HEAD`, else local `main`, else `master`. An `origin/HEAD` naming a branch that no
+  longer exists stops the run before the build (exit code 2)
 - `verify` and `restore` read each full file from the commit recorded in the manifest at
   the file's current path, so they need the full history (no shallow clone), recorded
   commits that still exist (no history rewrite), and files that were not moved or renamed
@@ -68,14 +81,25 @@ as Latin-1. Either way every byte outside the removed lines is written back unch
 dotnet ef-trim trim    --project <migrations> [--startup-project <app>] [--context X]
                        [--keep-last 3] [--exclude <id>...] [--dry-run] [--no-partial]
                        [--configuration Debug] [--framework <tfm>] [--build-arg <arg>...]
-                       [--main-branch <branch>] [-- <args for the app>]
+                       [--include <path>...] [--main-branch <branch>] [--verbose] [-- <args for the app>]
 dotnet ef-trim verify  --project <migrations> [--startup-project <app>] [--context X]
-                       [build options] [--main-branch <branch>] [-- <args>]
+                       [build options] [--main-branch <branch>] [--verbose] [-- <args>]
                        # full vs trimmed SQL; never modifies files; exit 0 without a manifest
-dotnet ef-trim restore --project <migrations> (--migration|-m <id|name|timestamp>... | --all)
+dotnet ef-trim restore --project <migrations> (--migration|-m <id|name|timestamp>... | --all) [--verbose]
 ```
 
 Exit codes: `0` ok, `1` SQL differs, `2` usage or precondition error, `3` build error.
+
+Output: progress and results go to stdout, errors to stderr. Each step has a title, a
+result and its duration. In an interactive terminal the running step is one redrawn line
+(spinner, status, progress bar of the SQL generation, time); otherwise (redirected output,
+`CI` set, `TERM=dumb`, the classic Windows console) each step writes a start line and an end
+line, without colors or animation. `NO_COLOR` turns colors off. By default `trim` ends with
+statistics; `--verbose` adds the comparison passes and every file with its reason, grouped by
+reason with an explanation of each group. `verify --verbose` lists the trimmed files with the
+commit of their full version and the scripts left out as environment-dependent;
+`restore --verbose` lists the restored files. The SQL harness reports progress through a `progress`
+file in its output folder (`<done> <total>` migrations).
 
 ## 7. Algorithm (`trim`)
 
@@ -99,16 +123,18 @@ Exit codes: `0` ok, `1` SQL differs, `2` usage or precondition error, `3` build 
    (ADR-0003 version), and is restored in full if that differs too
 9. Unless `--dry-run`: check that HEAD and the tracked tree did not change during the run,
    then write the manifest and copy the results to the real tree
-10. Report: trimmed (partial ones with the entities they keep, and those kept with their key
-    only), kept (with reason), lines and bytes removed. Kept reasons: `newest N (--keep-last)`,
+10. Report: statistics (trimmed whole and partially, kept by reason group, skipped, lines
+    and bytes removed); with `--verbose` also every file: trimmed (partial ones with the
+    entities they keep, and those kept with their key only) and kept (with reason). Kept reasons: `newest N (--keep-last)`,
     `excluded (--exclude)`, `<file> holds more than one migration`,
     `environment-dependent: <reason>`, `environment-dependent next migration (<id>)`,
     `baseline up() throws`, `baseline down() of <id> throws`, `no Designer file found`,
-    `no entity statement can be removed safely (...)`, `full version is not on <branch> yet`,
+    `no entity statement can be removed safely (...)`, `Trimming produced invalid C#: ...`,
+    `full version is not on <branch> yet`,
     `build error <code>`, `up() <difference>`, `down() of <id> <difference>`; after a failed
     partial pass with `; a partial trim changed SQL too`, `; its partial trim did not compile`
     or `; partial trimming was skipped`. Files listed in a manifest under the project and
-    files without entity statements are skipped and reported in neither list
+    files without entity statements are skipped: counted in the statistics, not listed
 
 Never open a database connection.
 
@@ -249,7 +275,8 @@ Package settings:
 - README: limitations, "verify on a copy first", how to restore
 - Publish from CI with nuget.org Trusted Publishing:
   https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing
-- Start as a `0.x` prerelease; go stable after a real release cycle without issues
+- First release `1.0.0`; from then on SemVer: a breaking change to the CLI or the manifest
+  format needs a new major version
 - Published versions can be unlisted, not deleted
 
 ## 15. Prior art

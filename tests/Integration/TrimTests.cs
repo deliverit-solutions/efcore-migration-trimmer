@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Text.Json;
 
 namespace MigrationTrimmer.IntegrationTests;
@@ -22,14 +23,13 @@ public sealed class TrimTests
 
         // Files the whole-file pass had to keep are trimmed partially: the TPT hierarchy stays
         // together, and so do the entities that share the Product table.
-        var partialLines = trim.Output.Split('\n').Where(l => l.Contains("(partial: keeps", StringComparison.Ordinal)).ToList();
-        Assert.Contains(partialLines, l => l.Contains("Shop.CourierShipment", StringComparison.Ordinal)
-                                           && l.Contains("Shop.PickupShipment", StringComparison.Ordinal)
-                                           && l.Contains("Shop.Shipment", StringComparison.Ordinal));
-        Assert.Contains(partialLines, l => l.Contains("Shop.Product, Shop.ProductDetail", StringComparison.Ordinal));
+        var partialLines = TrimReportLines.Partial().Matches(trim.Output).Select(m => m.Value).ToList();
+        Assert.Contains(partialLines, l => Regex.IsMatch(l, @"\bCourierShipment\b") && Regex.IsMatch(l, @"\bPickupShipment\b")
+                                           && Regex.IsMatch(l, @"\bShipment\b"));
+        Assert.Contains(partialLines, l => l.Contains("Product, ProductDetail", StringComparison.Ordinal));
 
         // Trimming inside kept entities (plans/0003): foreign-key principals keep only their key.
-        Assert.Contains(partialLines, l => l.Contains("keys only: Shop.Order", StringComparison.Ordinal));
+        Assert.Contains(partialLines, l => Regex.IsMatch(l, @"keys only: (.*, )?Order(,|$)"));
 
         // Only the newest three files stay in full; on SQLite also Step01, whose whole model
         // Down(Step02) needs. More kept files mean a regression in the harness or the trimmers.
@@ -67,13 +67,14 @@ public sealed class TrimTests
         Assert.Contains("identical SQL", verify.Output, StringComparison.Ordinal);
 
         await repository.CommitAllAsync("Trim designers", Token);
-        verify = await repository.VerifyAsync(provider, Token);
+        verify = await FixtureRepository.RunToolAsync(Token, ["verify", .. repository.ProjectArgs(provider), "--verbose"]);
         Assert.True(verify.ExitCode == ExitCodes.Success, verify.ToString());
+        Assert.Matches(@"(?m)^  \S+\.Designer\.cs  full version from [0-9a-f]{12}\r?$", verify.Output);
 
         // A second trim finds nothing new.
         var again = await repository.TrimAsync(provider, Token);
         Assert.True(again.ExitCode == ExitCodes.Success, again.ToString());
-        Assert.Contains("Trimmed 0 Designer file(s)", again.Output, StringComparison.Ordinal);
+        Assert.Matches(@"(?m)^Trimmed\s+0 of \d+ Designer files", again.Output);
 
         // restore --all gives back byte-identical files and removes the manifest.
         var restore = await repository.RestoreAllAsync(provider, Token);
@@ -91,10 +92,17 @@ public sealed class TrimTests
     {
         await using var repository = await FixtureRepository.CreateAsync(Token);
 
-        var trim = await repository.TrimAsync(Provider.Sqlite, Token, "--dry-run");
+        // Without --verbose: steps and statistics, no file list.
+        var trim = await FixtureRepository.RunToolAsync(Token, ["trim", .. repository.ProjectArgs(Provider.Sqlite), "--dry-run"]);
 
         Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
-        Assert.Contains("Would trim", trim.Output, StringComparison.Ordinal);
+        Assert.Contains("Generating baseline SQL, twice to check it is deterministic...", trim.Output, StringComparison.Ordinal);
+        Assert.Matches(@"(?m)^Would trim\s+\d+ of 41 Designer files · \d+ whole, \d+ partial$", trim.Output);
+        Assert.Matches(@"(?m)^Kept\s+4 in full · 3 newest \(--keep-last\), 1 needed for SQL$", trim.Output);
+        Assert.Matches(@"(?m)^Dry run\s+no files were changed$", trim.Output);
+        Assert.Contains("--verbose lists every file and why", trim.Output, StringComparison.Ordinal);
+        Assert.Empty(TrimReportLines.Whole().Matches(trim.Output));
+        Assert.DoesNotContain("Kept in full (", trim.Output, StringComparison.Ordinal);
         Assert.Equal(string.Empty, await repository.GitAsync(Token, "status", "--porcelain"));
         Assert.Equal(string.Empty, await repository.GitAsync(Token, "worktree", "list", "--porcelain").ContinueWith(
             t => string.Join('\n', t.Result.Split('\n').Where(l => l.StartsWith("worktree ", StringComparison.Ordinal)).Skip(1)),
@@ -115,6 +123,38 @@ public sealed class TrimTests
     }
 
     [Fact]
+    public async Task The_upstream_of_the_current_branch_is_the_default_main_branch()
+    {
+        // A development branch with an upstream; no main, no master, and a stale origin/HEAD.
+        await using var repository = await FixtureRepository.CreateAsync(Token);
+        await repository.GitAsync(Token, "branch", "-m", "main", "TEST");
+        await repository.GitAsync(Token, "remote", "add", "origin", repository.Root);
+        await repository.GitAsync(Token, "update-ref", "refs/remotes/origin/TEST", "HEAD");
+        await repository.GitAsync(Token, "branch", "--set-upstream-to=origin/TEST");
+        await repository.GitAsync(Token, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+
+        var trim = await repository.TrimAsync(Provider.Sqlite, Token, "--dry-run");
+
+        Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
+        Assert.Contains("Full versions must be on origin/TEST.", trim.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("full version is not on", trim.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_stale_origin_head_is_a_precondition_error()
+    {
+        await using var repository = await FixtureRepository.CreateAsync(Token);
+        await repository.GitAsync(Token, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+
+        var trim = await repository.TrimAsync(Provider.Sqlite, Token, "--dry-run");
+
+        Assert.True(trim.ExitCode == ExitCodes.UsageOrPrecondition, trim.ToString());
+        Assert.Contains("The current branch 'main' has no upstream", trim.Error, StringComparison.Ordinal);
+        Assert.Contains("origin/HEAD points to 'origin/master', which does not exist", trim.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Building in a temporary worktree", trim.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Excluded_migrations_and_keep_last_are_respected()
     {
         await using var repository = await FixtureRepository.CreateAsync(Token);
@@ -124,7 +164,7 @@ public sealed class TrimTests
         var trim = await repository.TrimAsync(Provider.Sqlite, Token, "--keep-last", "5", "--exclude", "Step01", "--dry-run", "--no-partial");
 
         Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
-        Assert.DoesNotContain("(partial:", trim.Output, StringComparison.Ordinal);
+        Assert.Empty(TrimReportLines.Partial().Matches(trim.Output));
         Assert.Contains($"{first}  excluded (--exclude)", trim.Output, StringComparison.Ordinal);
         Assert.Equal(5, trim.Output.Split('\n').Count(l => l.Contains("newest 5 (--keep-last)", StringComparison.Ordinal)));
     }

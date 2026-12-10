@@ -17,6 +17,8 @@
 //   <id>.<direction>.sql               generated script; direction is up, down,
 //                                      up.idempotent or down.idempotent
 //   <id>.<direction>.error             exception text, when generation throws
+//   progress                           "<done> <total>" migrations, replaced after each one
+//                                      (the tool reads it to show progress)
 //
 // GenerateScript always generates in script mode (SQL Server output contains GO batch
 // separators), the same scripts `dotnet ef migrations script [--idempotent]` writes
@@ -101,6 +103,7 @@ internal static class Program
             Generate(migrator, ids[i], previous, MigrationsSqlGenerationOptions.Default, path + ".down");
             Generate(migrator, previous, ids[i], MigrationsSqlGenerationOptions.Idempotent, path + ".up.idempotent");
             Generate(migrator, ids[i], previous, MigrationsSqlGenerationOptions.Idempotent, path + ".down.idempotent");
+            WriteProgress(options.OutputDirectory, i + 1, ids.Count);
         }
 
         var provider = context.Database.ProviderName;
@@ -114,6 +117,14 @@ internal static class Program
             JsonSerializer.Serialize(result, HarnessJson.Default.HarnessResult),
             Utf8NoBom);
         return 0;
+    }
+
+    // Written beside and moved over the old file, so a reader never sees half a line.
+    private static void WriteProgress(string directory, int done, int total)
+    {
+        var temporary = Path.Combine(directory, "progress.tmp");
+        File.WriteAllText(temporary, $"{done} {total}", Utf8NoBom);
+        File.Move(temporary, Path.Combine(directory, "progress"), overwrite: true);
     }
 
     private static void Generate(

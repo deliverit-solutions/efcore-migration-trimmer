@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using MigrationTrimmer;
+using MigrationTrimmer.Reporting;
 
 using var cancellation = new CancellationTokenSource();
 
@@ -22,4 +23,10 @@ using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context 
     cancellation.Cancel();
 });
 
-return await TrimmerApp.RunAsync(args, Console.Out, Console.Error, cancellation.Token).ConfigureAwait(false);
+var terminal = Terminal.Detect();
+if (terminal.Interactive)
+{
+    Console.OutputEncoding = System.Text.Encoding.UTF8; // spinner and symbols
+}
+
+return await TrimmerApp.RunAsync(args, Console.Out, Console.Error, cancellation.Token, terminal).ConfigureAwait(false);

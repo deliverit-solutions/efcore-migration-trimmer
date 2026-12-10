@@ -25,17 +25,29 @@
 - [x] `restore --migration` / `--all`
 - [x] Detection and listing of environment-dependent migrations
 
-## Phase 3: First public prerelease
+## Phase 3: First public release (`1.0.0`)
 - [x] Large-history tests and timings: generated made-up library history (100 and 300
       migrations per provider), opt-in `LargeHistoryTests`, results in `README.md`
       ("Performance") and [`docs/performance.md`](../docs/performance.md)
       ([plan 0004](0004-coverage-depth-scale.md))
 - [ ] Large-history size of 1000 migrations (needs a larger library model)
-- [ ] Trusted Publishing policy on the nuget.org organization "deliverIT"
-- [ ] Package icon (`icon.png`)
-- [ ] Try on at least one large real-world history (outside this repository) and record timings
-- [ ] `0.1.0-preview.1` tag; README status banner updated
-- [ ] Feedback cycle; decision on stable `1.0`
+- [x] Trusted Publishing policy on the nuget.org organization "deliverIT" (repository owner
+      `deliverit-solutions`, repository `efcore-migration-trimmer`, workflow file `release.yml`,
+      environment `nuget`; scope "Push new packages and package versions", package
+      `EfCore.MigrationTrimmer` only); it stays active for 7 days until the first publish
+- [ ] After `1.0.0` is on nuget.org: narrow the policy to "Push only new package versions"
+- [x] Variable `NUGET_USER` (nuget.org profile name of the policy's creator, not an email)
+- [x] GitHub environment `nuget`: required reviewer, no administrator bypass, deployments from `v*` tags only
+- [x] Tag ruleset "release tags": only maintainers create, update or delete `v*` tags
+- [x] GitHub private vulnerability reporting enabled (offered in `SECURITY.md`)
+- [x] GitHub Actions on current majors, pinned to commit SHAs; checkout without stored credentials
+- [x] Package project URL points to the GitHub repository; README links are absolute, so they
+      work on nuget.org
+- [x] Package icon (`icon.png`, 128×128)
+- [x] Try on at least one large real-world history (outside this repository): 810 migrations, 806 Designer files trimmed
+- [x] Decision: the first release is `1.0.0`, without a `0.x` prerelease cycle (ADR-0001)
+- [ ] `v1.0.0` tag; README status banner updated (published)
+- [ ] Feedback cycle after `1.0.0`
 
 ## Phase 4: Partial trimming — done ([plan 0002](0002-partial-trimming.md))
 - [x] Keep selected entities: tables touched by Up(N)/Down(N+1), all entity types on those tables, FK principals and base types

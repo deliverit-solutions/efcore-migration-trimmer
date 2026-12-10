@@ -1,7 +1,9 @@
 using System.CommandLine;
+using System.Diagnostics;
 using System.Globalization;
 using MigrationTrimmer.Commands;
 using MigrationTrimmer.Infrastructure;
+using MigrationTrimmer.Reporting;
 using MigrationTrimmer.Sql;
 
 namespace MigrationTrimmer;
@@ -9,14 +11,16 @@ namespace MigrationTrimmer;
 /// <summary>Command-line entry point: `dotnet ef-trim trim | verify | restore`.</summary>
 internal static class TrimmerApp
 {
-    public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    /// <param name="terminal">What <paramref name="output"/> can show; plain lines when null.</param>
+    public static async Task<int> RunAsync(
+        string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken, Terminal? terminal = null)
     {
         // Everything after `--` goes to the application, as with `dotnet ef`.
         var separator = Array.IndexOf(args, "--");
         var toolArgs = separator < 0 ? args : args[..separator];
         var appArgs = separator < 0 ? [] : args[(separator + 1)..];
 
-        var root = BuildCommands(output, error, appArgs);
+        var root = BuildCommands(output, error, terminal ?? Terminal.Plain, appArgs);
         var parseResult = root.Parse(toolArgs);
         if (parseResult.Errors.Count > 0)
         {
@@ -33,8 +37,13 @@ internal static class TrimmerApp
         return await parseResult.InvokeAsync(configuration, cancellationToken).ConfigureAwait(false);
     }
 
-    private static RootCommand BuildCommands(TextWriter output, TextWriter error, string[] appArgs)
+    private static RootCommand BuildCommands(TextWriter output, TextWriter error, Terminal terminal, string[] appArgs)
     {
+        var verbose = new Option<bool>("--verbose")
+        {
+            Description = "Show the details of each step and list every file, with what happened to it and why.",
+        };
+
         var project = new Option<string>("--project", "-p")
         {
             Description = "The project that contains the migrations (folder or .csproj).",
@@ -59,12 +68,17 @@ internal static class TrimmerApp
         };
         var mainBranch = new Option<string?>("--main-branch")
         {
-            Description = "Branch whose history must contain the full Designer files. Defaults to origin/HEAD, main or master.",
+            Description = "Branch whose history must contain the full Designer files. Defaults to the current branch's upstream (e.g. origin/develop), then origin/HEAD, main or master.",
         };
 
         var buildArgs = new Option<string[]>("--build-arg")
         {
             Description = "Extra argument for `dotnet build`, e.g. --build-arg=-p:Flag=true. Can be repeated.",
+        };
+
+        var include = new Option<string[]>("--include")
+        {
+            Description = "A file or folder the build needs that git does not track (ignored or not committed), copied into the temporary worktree. Can be repeated.",
         };
 
         ProjectOptions ReadProjectOptions(ParseResult result) => new(
@@ -73,7 +87,8 @@ internal static class TrimmerApp
             result.GetValue(context),
             new BuildSettings(result.GetRequiredValue(configuration), result.GetValue(framework), result.GetValue(buildArgs) ?? []),
             appArgs,
-            result.GetValue(mainBranch));
+            result.GetValue(mainBranch),
+            result.GetValue(include) ?? []);
 
         // trim
         var keepLast = new Option<int>("--keep-last")
@@ -98,7 +113,8 @@ internal static class TrimmerApp
 
         var trim = new Command("trim", "Trim old Designer files without changing the SQL any migration generates.")
         {
-            project, startupProject, context, configuration, framework, buildArgs, mainBranch, keepLast, exclude, dryRun, noPartial,
+            project, startupProject, context, configuration, framework, buildArgs, include, mainBranch, keepLast, exclude, dryRun, noPartial,
+            verbose,
         };
         trim.SetAction((result, token) => RunCommandAsync(error, async () =>
         {
@@ -108,29 +124,38 @@ internal static class TrimmerApp
                 result.GetValue(exclude) ?? [],
                 result.GetValue(dryRun),
                 Partial: !result.GetValue(noPartial));
-            var report = await TrimCommand.RunAsync(options, output, token).ConfigureAwait(false);
-            WriteTrimReport(output, report);
+            var timer = Stopwatch.StartNew();
+            using var reporter = new Reporter(output, terminal, result.GetValue(verbose));
+            var report = await TrimCommand.RunAsync(options, reporter, token).ConfigureAwait(false);
+            TrimReportWriter.Write(reporter, report, timer.Elapsed);
             return ExitCodes.Success;
         }));
 
         // verify
         var verify = new Command("verify", "Check that trimmed and full Designer files generate identical SQL. Never modifies files.")
         {
-            project, startupProject, context, configuration, framework, buildArgs, mainBranch,
+            project, startupProject, context, configuration, framework, buildArgs, include, mainBranch, verbose,
         };
         verify.SetAction((result, token) => RunCommandAsync(error, async () =>
         {
-            var report = await VerifyCommand.RunAsync(ReadProjectOptions(result), output, token).ConfigureAwait(false);
-            if (report.FilesChecked == 0)
+            var timer = Stopwatch.StartNew();
+            VerifyReport report;
+            using (var reporter = new Reporter(output, terminal, result.GetValue(verbose)))
             {
-                return ExitCodes.Success;
-            }
+                report = await VerifyCommand.RunAsync(ReadProjectOptions(result), reporter, token).ConfigureAwait(false);
+                if (report.FilesChecked == 0)
+                {
+                    return ExitCodes.Success;
+                }
 
-            if (report.Differences.Count == 0)
-            {
-                output.WriteLine(Invariant(
-                    $"OK: {report.MigrationsCompared} migrations generate identical SQL with {report.FilesChecked} trimmed Designer files."));
-                return ExitCodes.Success;
+                if (report.Differences.Count == 0)
+                {
+                    reporter.Line();
+                    reporter.Line(reporter.Green(Invariant(
+                        $"OK: {report.MigrationsCompared} migrations generate identical SQL with {report.FilesChecked} trimmed Designer files.")) +
+                        reporter.Dim(" · " + Reporter.Duration(timer.Elapsed)));
+                    return ExitCodes.Success;
+                }
             }
 
             error.WriteLine($"SQL differs in {report.Differences.Count} script(s):");
@@ -152,7 +177,7 @@ internal static class TrimmerApp
         var all = new Option<bool>("--all") { Description = "Restore every trimmed Designer file." };
         var restore = new Command("restore", "Bring back full Designer files from git history.")
         {
-            project, migration, all,
+            project, migration, all, verbose,
         };
         restore.SetAction((result, token) => RunCommandAsync(error, async () =>
         {
@@ -160,10 +185,12 @@ internal static class TrimmerApp
                     new RestoreOptions(result.GetRequiredValue(project), result.GetValue(migration) ?? [], result.GetValue(all)),
                     token)
                 .ConfigureAwait(false);
-            output.WriteLine(Invariant($"Restored {restored.Count} Designer file(s):"));
-            foreach (var path in restored)
+            using var reporter = new Reporter(output, terminal, result.GetValue(verbose));
+            reporter.Line(reporter.Green(Invariant($"Restored {restored.Count} Designer file(s)")) +
+                          (restored.Count == 0 || reporter.Verbose ? "" : reporter.Dim(" · --verbose lists them")));
+            foreach (var path in reporter.Verbose ? restored : [])
             {
-                output.WriteLine($"  {path}");
+                reporter.Line($"  {WorktreeInputs.ForCommandLine(path)}");
             }
 
             return ExitCodes.Success;
@@ -197,55 +224,6 @@ internal static class TrimmerApp
         {
             await error.WriteLineAsync($"error: unexpected failure: {ex}").ConfigureAwait(false);
             return ExitCodes.UsageOrPrecondition;
-        }
-    }
-
-    private static void WriteTrimReport(TextWriter output, TrimReport report)
-    {
-        output.WriteLine();
-        var lines = report.Trimmed.Sum(t => t.LinesRemoved);
-        var bytes = report.Trimmed.Sum(t => t.BytesRemoved);
-        var verb = report.DryRun ? "Would trim" : "Trimmed";
-        output.WriteLine(Invariant($"{verb} {report.Trimmed.Count} Designer file(s): {lines:N0} lines, {bytes:N0} bytes removed."));
-        foreach (var file in report.Trimmed)
-        {
-            var kept = new List<string>();
-            if (file.KeptEntities is { Count: > 0 } entities)
-            {
-                kept.Add("keeps " + string.Join(", ", entities));
-            }
-
-            if (file.KeyOnlyEntities is { Count: > 0 } keys)
-            {
-                kept.Add("keys only: " + string.Join(", ", keys));
-            }
-
-            output.WriteLine(file.KeptEntities is not null
-                ? Invariant($"  {file.MigrationId}  -{file.LinesRemoved} lines (partial: {string.Join("; ", kept)})")
-                : Invariant($"  {file.MigrationId}  -{file.LinesRemoved} lines"));
-        }
-
-        if (report.Kept.Count > 0)
-        {
-            output.WriteLine(Invariant($"Kept {report.Kept.Count}:"));
-            foreach (var kept in report.Kept)
-            {
-                output.WriteLine($"  {kept.MigrationId}  {kept.Reason}");
-            }
-        }
-
-        foreach (var warning in report.Warnings)
-        {
-            output.WriteLine($"warning: {warning}");
-        }
-
-        if (report.ManifestPath is not null)
-        {
-            output.WriteLine($"Manifest: {report.ManifestPath}. Commit it together with the trimmed files.");
-        }
-        else if (report.DryRun)
-        {
-            output.WriteLine("Dry run: no files were changed.");
         }
     }
 

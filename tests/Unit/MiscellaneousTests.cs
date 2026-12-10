@@ -132,6 +132,115 @@ public sealed class BuildOutputTests
 
         Assert.Equal(new CompilerError(@"C:\Users\Jan (Admin)\Temp\ef-trim-1\Migrations\1_A.Designer.cs", 7, "CS1002", "; expected"), error);
     }
+
+    [Fact]
+    public void Lists_problems_without_a_location_and_missing_project_references()
+    {
+        const string output = """
+            /repo/App/App.csproj : warning MSB9008: The referenced project ../Domain/Domain.csproj does not exist.
+            /repo/App/App.csproj : error NU1101: Unable to find package Shop.Internal. No packages exist with this id in source(s): nuget.org
+            /repo/App/App.csproj : error NU1101: Unable to find package Shop.Internal. No packages exist with this id in source(s): nuget.org
+            /repo/App/Program.cs(1,7): error CS0246: The type or namespace name 'Domain' could not be found [/repo/App/App.csproj]
+            /repo/App/Program.cs(2,1): warning CS0168: unused
+            """;
+
+        var problems = DotnetBuild.ParseOtherProblems(output);
+
+        Assert.Equal(
+            [
+                "/repo/App/App.csproj : warning MSB9008: The referenced project ../Domain/Domain.csproj does not exist.",
+                "/repo/App/App.csproj : error NU1101: Unable to find package Shop.Internal. No packages exist with this id in source(s): nuget.org",
+            ],
+            problems);
+    }
+}
+
+public sealed class ProjectReferenceTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("ef-trim-refs-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Fact]
+    public void Reads_project_references_relative_to_the_project_with_either_separator()
+    {
+        var app = Path.Combine(_directory, "src", "App");
+        Directory.CreateDirectory(app);
+        var project = Path.Combine(app, "App.csproj");
+        File.WriteAllText(project, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <ProjectReference Include="..\Domain\Domain.csproj" />
+                <ProjectReference Include="../Application/Application.csproj;../Shared/Shared.csproj" />
+                <ProjectReference Include="$(SharedRoot)/Other.csproj" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var references = MigrationTrimmer.Commands.WorktreeInputs.ProjectReferences(project);
+
+        Assert.Equal(
+            [
+                Path.Combine(_directory, "src", "Domain", "Domain.csproj"),
+                Path.Combine(_directory, "src", "Application", "Application.csproj"),
+                Path.Combine(_directory, "src", "Shared", "Shared.csproj"),
+            ],
+            references);
+    }
+
+    [Fact]
+    public void Symbolic_links_in_a_path_are_resolved()
+    {
+        var real = Path.Combine(_directory, "real");
+        Directory.CreateDirectory(Path.Combine(real, "inner"));
+        var link = Path.Combine(_directory, "link");
+        try
+        {
+            Directory.CreateSymbolicLink(link, real);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip("This account cannot create symbolic links (Windows without developer mode).");
+        }
+
+        Assert.Equal(
+            Path.Combine(Paths.ResolveLinks(real), "inner", "missing"),
+            Paths.ResolveLinks(Path.Combine(link, "inner", "missing")));
+        Assert.Equal(
+            Paths.ResolveLinks(Path.GetTempPath()),
+            Paths.TempDirectory);
+    }
+
+    [Fact]
+    public void Files_above_the_root_are_reported_only_when_the_build_would_use_them()
+    {
+        var outer = Path.Combine(_directory, "outer");
+        var root = Path.Combine(outer, "repo");
+        var app = Path.Combine(root, "src", "App");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(outer, "Directory.Build.props"), "<Project />");
+        File.WriteAllText(Path.Combine(outer, "Directory.Packages.props"), "<Project />");
+        File.WriteAllText(Path.Combine(outer, "NuGet.config"), "<configuration />");
+        File.WriteAllText(Path.Combine(root, "Directory.Build.props"), "<Project />"); // shadows the outer one
+
+        var lines = MigrationTrimmer.Commands.WorktreeInputs.FilesAboveRoot(root, [Path.Combine(app, "App.csproj")]);
+
+        Assert.Equal(
+            [
+                $"{Path.Combine(outer, "Directory.Packages.props")} is above the repository root: your builds use it, the worktree's do not.",
+                $"{Path.Combine(outer, "NuGet.config")} is above the repository root: your builds use it, the worktree's do not.",
+            ],
+            lines.Where(l => l.StartsWith(outer, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_project_file_that_is_not_xml_has_no_references()
+    {
+        var project = Path.Combine(_directory, "Broken.csproj");
+        File.WriteAllText(project, "not xml");
+
+        Assert.Empty(MigrationTrimmer.Commands.WorktreeInputs.ProjectReferences(project));
+    }
 }
 
 public sealed class EnvironmentDependencyTests
@@ -284,5 +393,77 @@ public sealed class CommandLineTests
         var (code, _) = await RunAsync("--help");
 
         Assert.Equal(ExitCodes.Success, code);
+    }
+}
+
+public sealed class ReportingTests
+{
+    [Theory]
+    [InlineData(0.42, "0.4s")]
+    [InlineData(9.99, "9.9s")]
+    [InlineData(38.7, "38s")]
+    [InlineData(252, "4m 12s")]
+    [InlineData(3900, "1h 05m")]
+    public void Durations_read_like_people_say_them(double seconds, string expected) =>
+        Assert.Equal(expected, MigrationTrimmer.Reporting.Reporter.Duration(TimeSpan.FromSeconds(seconds)));
+
+    [Theory]
+    [InlineData(512, "512 B")]
+    [InlineData(1536, "1.5 KiB")]
+    [InlineData(232_355_092, "221.6 MiB")]
+    public void Sizes_use_binary_units(long bytes, string expected) =>
+        Assert.Equal(expected, MigrationTrimmer.Reporting.TrimReportWriter.Size(bytes));
+
+    [Fact]
+    public void Entity_names_lose_their_namespace_unless_two_share_a_name()
+    {
+        var names = MigrationTrimmer.Reporting.TrimReportWriter.ShortNames(
+        [
+            new MigrationTrimmer.Commands.TrimmedFile("1", "a", 1, 1, ["Shop.Order", "Shop.Billing.Invoice"], ["Library.Invoice"]),
+        ]);
+
+        Assert.Equal("Order", names["Shop.Order"]);
+        Assert.Equal("Shop.Billing.Invoice", names["Shop.Billing.Invoice"]);
+        Assert.Equal("Library.Invoice", names["Library.Invoice"]);
+    }
+
+    [Fact]
+    public void Without_a_terminal_steps_are_plain_lines_and_details_need_verbose()
+    {
+        using var output = new StringWriter();
+        using (var reporter = new MigrationTrimmer.Reporting.Reporter(output, MigrationTrimmer.Reporting.Terminal.Plain, verbose: false))
+        {
+            var step = reporter.Start("Building");
+            step.Report(5, 10);
+            step.Detail("hidden");
+            step.Complete("41 migrations");
+            reporter.Start("Generating SQL"); // still running when disposed: failed, an error follows
+        }
+
+        var lines = output.ToString().Split(Environment.NewLine);
+        Assert.Equal("Building...", lines[0]);
+        Assert.Matches(@"^  41 migrations \(\d\.\ds\)$", lines[1]);
+        Assert.Equal("Generating SQL...", lines[2]);
+        Assert.Equal("", lines[3]);
+        Assert.DoesNotContain("\e", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_interactive_terminal_redraws_one_line_and_ends_each_step_with_a_mark()
+    {
+        using var output = new StringWriter();
+        using (var reporter = new MigrationTrimmer.Reporting.Reporter(output, new MigrationTrimmer.Reporting.Terminal(true, false, 60), verbose: true))
+        {
+            var step = reporter.Start("Generating baseline SQL");
+            step.Runs(1, 2).Report((3, 10));
+            reporter.Line("note");
+            step.Complete("10 migrations");
+        }
+
+        var text = output.ToString();
+        Assert.Contains("\r\e[K", text, StringComparison.Ordinal);
+        Assert.Contains("note" + Environment.NewLine, text, StringComparison.Ordinal);
+        Assert.Matches(@"✓ Generating baseline SQL · 10 migrations  \d\.\ds", text);
+        Assert.All(text.Split('\r'), segment => Assert.True(segment.TrimEnd('\n').Replace("\e[K", "", StringComparison.Ordinal).Length <= 60 || segment.Contains('\n'), segment));
     }
 }

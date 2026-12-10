@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MigrationTrimmer.Tests;
 
 namespace MigrationTrimmer.IntegrationTests;
@@ -44,8 +45,8 @@ public sealed class OlderDesignerFormatTests
 
         Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
         TestContext.Current.SendDiagnosticMessage($"{provider} {format}: {trim.Output}");
-        Assert.True(trim.Output.Contains("keys only: Shop.Order", StringComparison.Ordinal), trim.ToString());
-        Assert.True(trim.Output.Contains("Kept 3:", StringComparison.Ordinal), trim.ToString());
+        Assert.True(Regex.IsMatch(trim.Output, @"keys only: (.*, )?Order(,|$)", RegexOptions.Multiline), trim.ToString());
+        Assert.True(TrimReportLines.KeptCount(trim.Output) == 3, trim.ToString());
         Assert.False(trim.Output.Contains("less deeply", StringComparison.Ordinal), trim.ToString());
 
         var verify = await repository.VerifyAsync(provider, Token);

@@ -100,8 +100,9 @@ public sealed class FixtureRepository : IAsyncDisposable
         return new ToolResult(code, output.ToString(), error.ToString());
     }
 
+    /// <summary>`trim` with --verbose: the tests read the per-file lines.</summary>
     public Task<ToolResult> TrimAsync(Provider provider, CancellationToken cancellationToken, params string[] extra) =>
-        RunToolAsync(cancellationToken, ["trim", .. ProjectArgs(provider), .. extra]);
+        RunToolAsync(cancellationToken, ["trim", .. ProjectArgs(provider), "--verbose", .. extra]);
 
     public Task<ToolResult> VerifyAsync(Provider provider, CancellationToken cancellationToken) =>
         RunToolAsync(cancellationToken, ["verify", .. ProjectArgs(provider)]);
@@ -175,10 +176,11 @@ public static partial class TrimReportLines
     [GeneratedRegex(@"^  (\d{14}_\w+)\s+-[\d,]+ lines\r?$", RegexOptions.Multiline)]
     public static partial Regex Whole();
 
-    [GeneratedRegex(@"^  \d{14}_\w+\s+-[\d,]+ lines \(partial:", RegexOptions.Multiline)]
+    /// <summary>A file trimmed partially: the whole line, with the entities it keeps.</summary>
+    [GeneratedRegex(@"^  \d{14}_\w+\s+-[\d,]+ lines  keeps .*$", RegexOptions.Multiline)]
     public static partial Regex Partial();
 
-    [GeneratedRegex(@"^Kept (\d+):", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^Kept in full \((\d+)\)", RegexOptions.Multiline)]
     private static partial Regex KeptHeader();
 
     public static int KeptCount(string output) =>

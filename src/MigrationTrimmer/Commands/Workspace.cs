@@ -10,11 +10,13 @@ internal sealed record ProjectOptions(
     string? Context,
     BuildSettings Build,
     IReadOnlyList<string> AppArgs,
-    string? MainBranch);
+    string? MainBranch,
+    IReadOnlyList<string>? Include = null);
 
 /// <summary>
-/// A temporary git worktree of the user's repository. All builds and experiments happen here;
-/// the user's working tree is only read. Disposing removes the worktree on every exit path.
+/// A temporary git worktree of the user's repository, plus the files of initialized submodules
+/// and the paths given with --include. All builds and experiments happen here; the user's
+/// working tree is only read. Disposing removes the worktree on every exit path.
 /// </summary>
 internal sealed class Workspace : IAsyncDisposable
 {
@@ -23,10 +25,15 @@ internal sealed class Workspace : IAsyncDisposable
     private ProjectOutputs? _startupOutputs;
     private ProjectOutputs? _migrationsOutputs;
 
+    private readonly string _realMigrationsProject;
+    private readonly string _realStartupProject;
+
     private Workspace(GitRepository repository, string root, ProjectOptions options, string migrationsProject, string startupProject)
     {
         _repository = repository;
         _options = options;
+        _realMigrationsProject = migrationsProject;
+        _realStartupProject = startupProject;
         Root = root;
         MigrationsProjectFile = Map(migrationsProject);
         StartupProjectFile = Map(startupProject);
@@ -48,10 +55,11 @@ internal sealed class Workspace : IAsyncDisposable
         string startupProject,
         CancellationToken cancellationToken)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ef-trim-" + Guid.NewGuid().ToString("N")[..12]);
+        var root = Path.Combine(Paths.TempDirectory, "ef-trim-" + Guid.NewGuid().ToString("N")[..12]);
         try
         {
             await repository.AddWorktreeAsync(root, commit, cancellationToken).ConfigureAwait(false);
+            await WorktreeInputs.CopyAsync(repository, root, commit, options.Include ?? [], cancellationToken).ConfigureAwait(false);
             return new Workspace(repository, root, options, migrationsProject, startupProject);
         }
         catch
@@ -75,11 +83,26 @@ internal sealed class Workspace : IAsyncDisposable
         var result = await BuildAsync(restore, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
-            throw TrimmerException.Build("Build failed:\n" + DescribeBuildFailure(result));
+            IReadOnlyList<string> explanation;
+            try
+            {
+                explanation = await WorktreeInputs.ExplainAsync(
+                        _repository, Map, [_realStartupProject, _realMigrationsProject], _options.Include ?? [], cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TrimmerException or IOException or UnauthorizedAccessException)
+            {
+                explanation = []; // the explanation is best effort; the build error is what matters
+            }
+
+            throw TrimmerException.Build(
+                "Build failed in the temporary worktree:\n" + DescribeBuildFailure(result) + "\n" +
+                "The worktree holds the committed files, the files of initialized submodules and the paths given with --include." +
+                (explanation.Count > 0 ? "\n" + string.Join("\n", explanation.Select(line => "  " + line)) : ""));
         }
     }
 
-    public async Task<SqlSnapshot> GenerateSqlAsync(CancellationToken cancellationToken)
+    public async Task<SqlSnapshot> GenerateSqlAsync(CancellationToken cancellationToken, IProgress<(int Done, int Total)>? progress = null)
     {
         _startupOutputs ??= await DotnetBuild.GetOutputsAsync(StartupProjectFile, _options.Build, cancellationToken)
             .ConfigureAwait(false);
@@ -93,13 +116,20 @@ internal sealed class Workspace : IAsyncDisposable
             _migrationsOutputs,
             _options.Context,
             _options.AppArgs);
-        return await HarnessRunner.GenerateAsync(target, cancellationToken).ConfigureAwait(false);
+        return await HarnessRunner.GenerateAsync(target, progress, cancellationToken).ConfigureAwait(false);
     }
 
-    public static string DescribeBuildFailure(BuildResult result) =>
-        result.Errors.Count > 0
-            ? string.Join('\n', result.Errors.Take(20).Select(e => "  " + e))
-            : result.Output.Trim();
+    /// <summary>
+    /// Compiler errors with their location, then MSBuild and NuGet problems without one (a
+    /// missing referenced project, a failed restore), which often explain the compiler errors.
+    /// </summary>
+    public static string DescribeBuildFailure(BuildResult result)
+    {
+        var other = DotnetBuild.ParseOtherProblems(result.Output);
+        return result.Errors.Count == 0 && other.Count == 0
+            ? result.Output.Trim()
+            : string.Join('\n', result.Errors.Take(20).Select(e => "  " + e).Concat(other.Take(10).Select(p => "  " + p)));
+    }
 
     public async ValueTask DisposeAsync() => await _repository.RemoveWorktreeAsync(Root).ConfigureAwait(false);
 }

@@ -19,8 +19,10 @@ paths:
   inside kept entity lambdas (properties, indexes, seed data, stale `Navigation("...")` calls). It keeps `[DbContext]`, `[Migration]`, the class, the method,
   `#pragma` lines and model-level calls (annotations, sequences, `ProductVersion`).
   It never touches `Up`, `Down`, the snapshot or non-Designer files.
-- All experiments run in a temporary `git worktree`. The user's tree changes only in the
-  final copy step, and not at all with `--dry-run` or `verify`. Clean up worktrees on every
+- All experiments run in a temporary `git worktree`. It gets the committed files, plus the
+  tracked files of initialized submodules and the `--include` paths, read from the user's
+  tree. The user's tree changes only in the final copy step, and not at all with `--dry-run`
+  or `verify`. Clean up worktrees on every
   exit path, including exceptions and Ctrl+C.
 - Baseline SQL is generated twice. A script that differs between the runs stops the run with
   exit code 2, unless its migration is one the scanner flags as reading the environment. Such a

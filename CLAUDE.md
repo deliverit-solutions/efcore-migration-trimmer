@@ -5,7 +5,8 @@ It removes entity definitions from old `*.Designer.cs` files and proves, by a by
 SQL diff of every migration up and down, that the generated SQL did not change.
 **The one invariant behind every decision: the SQL any migration generates must not change.**
 
-Status: `0.1.0-preview.1`, implemented and tested on fixtures, not published.
+Status: `1.0.0`, implemented, tested on fixtures and on one large real-world history;
+published to nuget.org from CI by the `v1.0.0` tag.
 The source of truth is [`docs/specification.md`](docs/specification.md).
 
 ## Stack

@@ -43,7 +43,7 @@ public sealed class LargeHistoryTests
         var before = Measure(designers);
         var buildBefore = await MeasureBuildAsync(repository.PathOf(project), providerName);
 
-        var trim = await RunTimedAsync(["trim", .. repository.ProjectArgs(provider)]);
+        var trim = await RunTimedAsync(["trim", .. repository.ProjectArgs(provider), "--verbose"]);
         Assert.True(trim.Result.ExitCode == ExitCodes.Success, trim.Result.ToString());
         var after = Measure(designers);
         var buildAfter = await MeasureBuildAsync(repository.PathOf(project), providerName);

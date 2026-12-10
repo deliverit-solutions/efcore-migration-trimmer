@@ -7,6 +7,8 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
 ### Added
 
 - `dotnet ef-trim trim`: removes entity statements from old migration Designer files and keeps
@@ -34,6 +36,18 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Trimming inside entities also works on Designer files written by EF Core 3.1 to 10
   (identity and other provider calls as annotations, chained calls or type-qualified calls).
 - `trim`, `verify` and `restore` parse Designer files and read git history in parallel.
+- Console output: in a terminal each step shows a spinner, a progress bar of the SQL
+  generation and its duration; `trim` ends with statistics. `--verbose` lists every file:
+  `trim` groups them by what happened to each, with an explanation of each group; `verify`
+  lists the trimmed files with the commit of their full version and the scripts it left out;
+  `restore` lists the restored files. Redirected output and CI logs get plain lines.
+- The default main branch (where the full Designer files must be) is the upstream of the
+  current branch, then `origin/HEAD`, then `main`, then `master`. An `origin/HEAD` that names a
+  branch which no longer exists stops the run with exit code 2.
+- `--include <path>` (`trim`, `verify`) copies the untracked files of a file or folder into the
+  temporary worktree; initialized submodules (at their recorded commit, without changes) are
+  copied without asking. A build that fails in the worktree names the referenced projects and
+  ignored files it lacks.
 - A second `trim` skips files already listed in any `designer-trim.json` under the project,
   and reports them in neither list.
 - `designer-trim.json` entries must hold a full hex commit hash (40 or 64 digits) and a

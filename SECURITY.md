@@ -2,8 +2,7 @@
 
 ## Supported versions
 
-The project has not been released yet. Once it is, only the latest published version
-receives fixes.
+Only the latest `1.x` release receives fixes. Fixes are not backported to older versions.
 
 ## What counts as a security issue
 

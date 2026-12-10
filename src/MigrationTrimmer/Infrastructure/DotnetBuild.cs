@@ -151,6 +151,27 @@ internal static partial class DotnetBuild
         return errors;
     }
 
+    /// <summary>
+    /// Error lines without a source location (e.g. "App.csproj : error NU1101: ...") and
+    /// warnings about missing referenced projects (MSB9008), deduplicated, in output order.
+    /// </summary>
+    internal static IReadOnlyList<string> ParseOtherProblems(string output)
+    {
+        var problems = new List<string>();
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r').Trim();
+            if ((line.Contains(": error ", StringComparison.Ordinal) || line.Contains("warning MSB9008", StringComparison.Ordinal))
+                && !ErrorLine().IsMatch(line)
+                && !problems.Contains(line, StringComparer.Ordinal))
+            {
+                problems.Add(line);
+            }
+        }
+
+        return problems;
+    }
+
     // e.g. /src/Migrations/X.Designer.cs(12,5): error CS1002: ; expected [/src/App.csproj]
     // The path may itself contain parentheses (C:\Users\Jan (Admin)\...): match lazily up to
     // the first "(line,column): error".

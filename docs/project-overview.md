@@ -31,7 +31,7 @@ replacing EF's scaffolder or SQL generator.
 - `verify` passes on all integration fixtures for all three providers.
 - Trimming the integration fixtures removes most Designer lines; reported per run.
 - `migrations add`/`remove` keep working after trimming.
-- A `0.x` prerelease cycle on nuget.org without data-affecting bugs before `1.0`.
+- Tested on at least one large real-world history before `1.0.0`.
 
 ## Project
 
@@ -39,4 +39,4 @@ replacing EF's scaffolder or SQL generator.
 - Package: `EfCore.MigrationTrimmer`, command `dotnet ef-trim`, owned by the nuget.org
   organization **deliverIT**.
 - Contact: contact@deliverit.pl, https://deliverit.pl
-- Status: implemented as `0.1.0-preview.1`, not published.
+- Status: implemented as `1.0.0`; published to nuget.org from CI by the `v1.0.0` tag.

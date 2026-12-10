@@ -31,10 +31,11 @@ internal static class HarnessRunner
         return path;
     }
 
-    public static async Task<SqlSnapshot> GenerateAsync(HarnessTarget target, CancellationToken cancellationToken)
+    public static async Task<SqlSnapshot> GenerateAsync(
+        HarnessTarget target, IProgress<(int Done, int Total)>? progress, CancellationToken cancellationToken)
     {
         var harness = LocateHarness();
-        var outputDirectory = Path.Combine(Path.GetTempPath(), "ef-trim-sql-" + Guid.NewGuid().ToString("N"));
+        var outputDirectory = Path.Combine(Paths.TempDirectory, "ef-trim-sql-" + Guid.NewGuid().ToString("N"));
         try
         {
             var arguments = new List<string> { "exec" };
@@ -69,8 +70,21 @@ internal static class HarnessRunner
                 arguments.AddRange(target.AppArgs);
             }
 
-            var result = await ProcessRunner.RunAsync("dotnet", arguments, target.StartupProjectDirectory, cancellationToken)
-                .ConfigureAwait(false);
+            var running = ProcessRunner.RunAsync("dotnet", arguments, target.StartupProjectDirectory, cancellationToken);
+            if (progress is not null)
+            {
+                // Cancellation reaches the process through its own token; the wait here never throws.
+                var progressFile = Path.Combine(outputDirectory, "progress");
+                while (await Task.WhenAny(running, Task.Delay(200, CancellationToken.None)).ConfigureAwait(false) != running)
+                {
+                    if (ReadProgress(progressFile) is { } value)
+                    {
+                        progress.Report(value);
+                    }
+                }
+            }
+
+            var result = await running.ConfigureAwait(false);
             if (!result.Succeeded)
             {
                 throw TrimmerException.Precondition(
@@ -87,6 +101,23 @@ internal static class HarnessRunner
             {
                 Directory.Delete(outputDirectory, recursive: true);
             }
+        }
+    }
+
+    private static (int Done, int Total)? ReadProgress(string file)
+    {
+        try
+        {
+            var parts = File.Exists(file) ? File.ReadAllText(file).Split(' ') : [];
+            return parts.Length == 2
+                   && int.TryParse(parts[0], System.Globalization.CultureInfo.InvariantCulture, out var done)
+                   && int.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out var total)
+                ? (done, total)
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null; // replaced while being read: the next poll gets it
         }
     }
 

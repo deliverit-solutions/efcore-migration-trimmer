@@ -36,7 +36,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      placeholder: "ef-trim 0.1.0-preview.1, EF Core 11.0.x, provider 11.0.x, .NET SDK 11.0.x"
+      placeholder: "ef-trim 1.0.0, EF Core 11.0.x, provider 11.0.x, .NET SDK 11.0.x"
     validations:
       required: true
   - type: dropdown

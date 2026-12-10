@@ -34,7 +34,7 @@ public sealed partial class FallbackTests
         Assert.True(trim.ExitCode == ExitCodes.Success, trim.ToString());
         TestContext.Current.SendDiagnosticMessage(trim.Output);
         Assert.True(trim.Output.Contains("less deeply", StringComparison.Ordinal), trim.ToString());
-        Assert.True(trim.Output.Contains("(partial: keeps", StringComparison.Ordinal), trim.ToString());
+        Assert.True(TrimReportLines.Partial().IsMatch(trim.Output), trim.ToString());
 
         // A broken proposal may still be written when its SQL did not change; what must hold is
         // the SQL, which verify compares again.

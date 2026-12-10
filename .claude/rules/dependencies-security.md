@@ -14,6 +14,8 @@ reaches every user.
 - Do not take a release younger than 7 days unless it fixes a security issue.
 - Prefer the BCL and Microsoft packages. The tool's runtime dependencies should stay at:
   EF Core (design/relational), Roslyn, a CLI parser. Anything else needs a reason.
+- GitHub Actions: pinned to a full commit SHA with the version in a comment
+  (`uses: owner/action@<sha> # v1.2.3`); `actions/checkout` with `persist-credentials: false`.
 - Never commit or print API keys. Publishing uses nuget.org Trusted Publishing from CI, so
   no NuGet key exists in the repo or on developer machines for this project.
 - EF Core, the providers and the .NET SDK stay on the latest patch of the supported major.
